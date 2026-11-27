@@ -8,6 +8,7 @@ class Config:
     image_height: int = 128
     image_width: int = 1024
     preserve_aspect_ratio: bool = False
+    original_image_size: bool = False  # keep both cropped source dimensions; opt-in for new runs
     variable_width_images: bool = False
     variable_length_windows: bool = False
     grayscale: bool = True
@@ -118,6 +119,8 @@ def validate_objective(config):
         raise ValueError('alignment_loss must be soft_dtw or soft_drop_dtw')
     if config.variable_width_images != config.preserve_aspect_ratio or config.variable_length_windows != config.variable_width_images:
         raise ValueError('Aspect-ratio preservation, variable widths and variable windows must be enabled together')
+    if config.original_image_size and not config.variable_length_windows:
+        raise ValueError('original_image_size requires variable-width images and windows')
     if config.alignment_loss == 'soft_drop_dtw' and (config.alignment_objective != 'dtw' or config.dtw_normalization != 'aligned_mean'):
         raise ValueError('soft_drop_dtw requires DTW and aligned_mean normalization')
     if config.alignment_loss == 'soft_drop_dtw' and not config.enable_padding_drop:

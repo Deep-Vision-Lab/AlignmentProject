@@ -401,7 +401,8 @@ def content_crop_bounds(image):
 
 def prepare_image(path, image_size=(128, 1024), grayscale=True, crop='auto',
                   bbox=None, augment=False, binarize=False, *, preserve_aspect_ratio=False,
-                  window_width=None, window_stride=None, foreground_threshold=.05):
+                  window_width=None, window_stride=None, foreground_threshold=.05,
+                  original_image_size=False):
     """Return prepared PIL, normalized tensor and invertible direct-resize geometry.
 
     auto: strict XML for native lines, explicit bbox if supplied, otherwise full
@@ -430,10 +431,15 @@ def prepare_image(path, image_size=(128, 1024), grayscale=True, crop='auto',
         image = source.crop(bounds).convert('L' if grayscale else 'RGB')
     if augment:
         image = scan_augment(image)
-    h, w = map(int, image_size)
-    if preserve_aspect_ratio:
-        w = max(1, round((x1 - x0) * h / (y1 - y0)))
-    image = image.resize((w, h), Image.Resampling.BILINEAR)
+    if original_image_size and not preserve_aspect_ratio:
+        raise ValueError('original_image_size requires variable-width preprocessing')
+    if original_image_size:
+        w, h = image.size
+    else:
+        h, w = map(int, image_size)
+        if preserve_aspect_ratio:
+            w = max(1, round((x1 - x0) * h / (y1 - y0)))
+        image = image.resize((w, h), Image.Resampling.BILINEAR)
     if binarize:
         image = image.point(lambda p: 255 if p >= 180 else 0)
     real_width = w
@@ -481,7 +487,8 @@ class AlignmentDataset(Dataset):
     def __init__(self, root, dataset_type='auto', split=None, augment=False, paired=False,
                  image_size=(128, 1024), grayscale=True, crop='auto', binarize=False,
                  books=None, preserve_aspect_ratio=False, window_width=None,
-                 window_stride=None, space_foreground_threshold=.05):
+                 window_stride=None, space_foreground_threshold=.05,
+                 original_image_size=False):
         self.root = Path(root).expanduser().resolve()
         self.augment = bool(augment and split not in {'val', 'valid', 'test'})
         self.paired = bool(paired)
@@ -490,6 +497,7 @@ class AlignmentDataset(Dataset):
         self.evaluation_view = False
         self.image_size, self.grayscale, self.crop, self.binarize = image_size, grayscale, crop, binarize
         self.preserve_aspect_ratio = preserve_aspect_ratio
+        self.original_image_size = original_image_size
         self.window_width, self.window_stride = window_width, window_stride
         self.space_foreground_threshold = space_foreground_threshold
         if self.preserve_aspect_ratio and (not self.window_width or not self.window_stride):
@@ -499,19 +507,29 @@ class AlignmentDataset(Dataset):
             self.root = self.root.parent
         if not manifest.exists() and (self.root / 'anchor_index.jsonl').exists():
             manifest = self.root / 'anchor_index.jsonl'
-        selected_books = tuple(books) if books is not None else ('A', 'B')
+        named_books = (() if manifest.exists() else tuple(sorted(
+            p.name for p in self.root.iterdir() if p.is_dir()
+            and re.fullmatch(r'P[0-9]+', p.name)
+            and (p / 'images').is_dir() and (p / 'text').is_dir())))
+        selected_books = tuple(books) if books is not None else (named_books or ('A', 'B'))
         if not selected_books or len(set(selected_books)) != len(selected_books) or any(
-                book not in {'A', 'B', 'C'} for book in selected_books):
-            raise ValueError('books must be a nonempty selection of A, B, C')
+                book not in {'A', 'B', 'C'} and not re.fullmatch(r'P[0-9]+', book)
+                for book in selected_books):
+            raise ValueError('books must be a nonempty selection of A, B, C or P-number folders')
         book_manifests = {book: self.root / f'Book{book}' / 'lines.jsonl' for book in selected_books}
         flat_indexes = {book: self.root / f'Book{book}' / 'align' / 'alignments.csv'
                         for book in selected_books}
+        named_folders = {book: self.root / book for book in selected_books}
         self.source_layout = ('book_lines' if all(path.is_file() for path in book_manifests.values())
                               else 'book_flat' if all(path.is_file() for path in flat_indexes.values())
+                              else 'book_named' if all((path / 'images').is_dir() and
+                                                       (path / 'text').is_dir()
+                                                       for path in named_folders.values())
                               else None)
         if books is not None and self.source_layout is None:
-            raise FileNotFoundError('Selected books need lines.jsonl or align/alignments.csv: ' +
-                                    ', '.join(f'Book{book}' for book in selected_books))
+            raise FileNotFoundError('Selected books need lines.jsonl, align/alignments.csv, '
+                                    'or matching images/ and text/ folders: ' +
+                                    ', '.join(selected_books))
         self.selected_books = selected_books if self.source_layout else None
         rows = []
         if manifest.exists():
@@ -589,6 +607,24 @@ class AlignmentDataset(Dataset):
                                              label=None, split=None, anchor_id='', book_id=book,
                                              source_pairs=[str(o['pair_id']) for o in row.get('source_occurrences', [])
                                                            if o.get('pair_id') is not None]))
+        elif self.source_layout == 'book_named':
+            # The current ArabicData2 export uses the filename prefix before
+            # _line_ as a page identity. Keep all lines of a page in one split.
+            for book, folder in named_folders.items():
+                images = {path.stem: path for path in (folder / 'images').glob('*.png')}
+                texts = {path.stem: path for path in (folder / 'text').glob('*.txt')}
+                if not images or images.keys() != texts.keys():
+                    raise ValueError(f'{folder}: every PNG needs a same-stem TXT')
+                for stem in sorted(images):
+                    page, separator, line = stem.rpartition('_line_')
+                    if not separator or not page.startswith(book + '_') or not line.isdigit():
+                        raise ValueError(f'{images[stem]}: expected {book}_<page>_line_<number>')
+                    side = dict(image=str(images[stem].resolve()), text=str(texts[stem].resolve()),
+                                raw_text=None, mask=None, equivalent_transcripts=[],
+                                group_id=f'book:{book}:{page}', bbox=None)
+                    self.records.append(dict(sides=[side], sample_id=f'{book}:{stem}',
+                                             label=None, split=None, anchor_id='', book_id=book,
+                                             source_pairs=[]))
         elif self.source_layout == 'book_flat':
             # ArabicData2 has one full line image and transcript per numeric ID.
             # Its CSV's original line-level splits cross pages, so use the page
@@ -709,7 +745,8 @@ class AlignmentDataset(Dataset):
                                                 self.crop, side['bbox'], self.augment, self.binarize,
                                                 preserve_aspect_ratio=self.preserve_aspect_ratio,
                                                 window_width=self.window_width, window_stride=self.window_stride,
-                                                foreground_threshold=self.space_foreground_threshold)
+                                                foreground_threshold=self.space_foreground_threshold,
+                                                original_image_size=self.original_image_size)
             images.append(tensor)
             if self.preserve_aspect_ratio:
                 window_tensors.append(torch.stack([

@@ -54,7 +54,7 @@ def create_dataloaders(root, dataset_type='auto', train_ratio=.8, val_ratio=.1,
         flat = [i for name in names for i in split_ids[name]]
         selected = set(flat)
         if (len(flat) != len(selected) or not selected <= set(by_id)
-                or (selected != set(by_id) and not (dataset.source_layout in {'book_lines', 'book_flat'}
+                or (selected != set(by_id) and not (dataset.source_layout in {'book_lines', 'book_flat', 'book_named'}
                                                    and balance_books))):
             raise ValueError('Saved split IDs disagree with dataset population')
         records = {name: [by_id[i] for i in split_ids[name]] for name in names}
@@ -66,7 +66,7 @@ def create_dataloaders(root, dataset_type='auto', train_ratio=.8, val_ratio=.1,
     else:
         # Even random mode keeps repeated group IDs atomic. Random independent
         # line splitting must not separate the two sides of a synthetic sample.
-        if dataset.source_layout == 'book_flat':
+        if dataset.source_layout in {'book_flat', 'book_named'}:
             # Split pages within each book before equal-line subsampling. A
             # combined page shuffle can leave one split nearly book-empty.
             group_pools = [{r['group_id'] for r in dataset.records if r['book_id'] == book}
@@ -82,7 +82,7 @@ def create_dataloaders(root, dataset_type='auto', train_ratio=.8, val_ratio=.1,
                              for g in gs})
         for r in dataset.records:
             records[assigned[r['group_id']]].append(r)
-    if dataset.source_layout in {'book_lines', 'book_flat'} and balance_books and split_ids is None and len(dataset.selected_books) > 1:
+    if dataset.source_layout in {'book_lines', 'book_flat', 'book_named'} and balance_books and split_ids is None and len(dataset.selected_books) > 1:
         # Balance each split separately, not only the overall population. This
         # avoids a train/validation/test view dominated by either book.
         for index, name in enumerate(names):

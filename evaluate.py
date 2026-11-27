@@ -835,6 +835,7 @@ def evaluate_pair(checkpoint,paths,output,device='cpu',representation='fused',cr
         image,tensor,geo=prepare_image(path,(config.image_height,config.image_width),config.grayscale,
                                        crop_override or config.crop,bbox=line_bboxes[side],binarize=config.binarize,
                                        preserve_aspect_ratio=config.preserve_aspect_ratio,
+                                       original_image_size=config.original_image_size,
                                        window_width=config.window_width if config.variable_length_windows else None,
                                        window_stride=config.window_stride if config.variable_length_windows else None,
                                        foreground_threshold=config.space_foreground_threshold)

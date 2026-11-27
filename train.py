@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import sys
 import time
 
@@ -144,8 +145,11 @@ def _batch_postfix(stats, optimizer=None, gradients=None, device=None):
 def build_loaders(dataset, config, split_ids=None, books=None):
     if books is None and split_ids is not None:
         ids = [sid for values in split_ids.values() for sid in values]
-        if ids and all(sid.split(':', 1)[0] in ('BookA', 'BookB', 'BookC') for sid in ids):
-            books = sorted({sid.split(':', 1)[0][4:] for sid in ids})
+        prefixes = {sid.split(':', 1)[0] for sid in ids}
+        if prefixes and all(prefix in {'BookA', 'BookB', 'BookC'} or
+                            re.fullmatch(r'P[0-9]+', prefix) for prefix in prefixes):
+            books = sorted(prefix[4:] if prefix.startswith('Book') else prefix
+                           for prefix in prefixes)
     loaders = create_dataloaders(dataset, config.dataset_type, config.train_ratio, config.val_ratio,
                               config.test_ratio, config.split_mode, config.split_seed,
                               config.batch_size, config.num_workers, config.augmentation,
@@ -154,6 +158,7 @@ def build_loaders(dataset, config, split_ids=None, books=None):
                               image_size=(config.image_height,config.image_width),
                               grayscale=config.grayscale, crop=config.crop, binarize=config.binarize,
                               preserve_aspect_ratio=config.preserve_aspect_ratio,
+                              original_image_size=config.original_image_size,
                               window_width=config.window_width if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows else None,
                               window_stride=config.window_stride if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows else None,
                               space_foreground_threshold=config.space_foreground_threshold)
@@ -627,20 +632,22 @@ def _print_dataset_summary(args, config, loaders, text_encoder):
         print(f'{name}:', flush=True)
         print(f'  samples: {len(loader.dataset)}', flush=True)
         print(f'  batches: {len(loader)}', flush=True)
-        if loader.dataset.source_layout in {'book_lines', 'book_flat'}:
+        if loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named'}:
             by_book = Counter(record['book_id'] for record in loader.dataset.records)
             print(f'  books: {dict(sorted(by_book.items()))}', flush=True)
     if train_loader.dataset.source_layout == 'book_flat':
         print('ArabicData2 CSV line splits overlap pages; using page-safe group splits.', flush=True)
+    elif train_loader.dataset.source_layout == 'book_named':
+        print('Named-book line images grouped by filename page for page-safe splits.', flush=True)
     print(f'Split mode: {config.split_mode}', flush=True)
     print(f'Split ratios: {config.train_ratio:.2f} / {config.val_ratio:.2f} / {config.test_ratio:.2f}', flush=True)
-    if train_loader.dataset.source_layout in {'book_lines', 'book_flat'}:
+    if train_loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named'}:
         print(f'Balance books: {"ON" if config.balance_books else "OFF (all lines retained)"}', flush=True)
     print('Augmentation:', flush=True)
     print(f'  train: {"ON" if train_loader.dataset.augment else "OFF"}', flush=True)
     print(f'  validation: {"ON" if val_loader.dataset.augment else "OFF"}', flush=True)
     print(f'  test: {"ON" if test_loader.dataset.augment else "OFF"}', flush=True)
-    print(f'Image size: {config.image_height}x{config.image_width}', flush=True)
+    print(f'Image size: {"original cropped size" if config.original_image_size else f"{config.image_height}x{config.image_width}"}', flush=True)
     print(f'Aspect-ratio preserving: {config.preserve_aspect_ratio}; variable windows: {config.variable_length_windows}', flush=True)
     print(f'Alignment loss: {config.alignment_loss}; PAD mandatory drop: {config.enable_padding_drop}', flush=True)
     if config.alignment_loss == 'soft_drop_dtw':
@@ -853,7 +860,7 @@ def main(argv=None, epoch_callback=None):
     parser.add_argument('--finetune-new-split', action='store_true',
                         help='Fine-tune on a new dataset/book population with fresh group splits; requires --finetune')
     parser.add_argument('--books', default=None,
-                        help='Comma-separated book manifests to train on, e.g. C for Book C only; default A,B')
+                        help='Comma-separated books: A,B,C or named P-number folders; default discovers named books, otherwise A,B')
     for field in fields(Config):
         kwargs = dict(default=field.default)
         if isinstance(field.default,bool): kwargs['action']=argparse.BooleanOptionalAction
@@ -903,8 +910,8 @@ def main(argv=None, epoch_callback=None):
         raise ValueError('--finetune-new-split requires --finetune')
     books = tuple(part.strip().upper() for part in args.books.split(',')) if args.books else None
     if books is not None and (not books or len(set(books)) != len(books) or any(
-            book not in {'A', 'B', 'C'} for book in books)):
-        raise ValueError('--books must list distinct books from A,B,C')
+            book not in {'A', 'B', 'C'} and not re.fullmatch(r'P[0-9]+', book) for book in books)):
+        raise ValueError('--books must list distinct books from A,B,C or P-number folders')
     if args.max_batches < 0 or args.checkpoint_every < 1 or Path(args.run_name).name != args.run_name:
         raise ValueError('Use a simple run name and nonnegative smoke cap')
     rank,world,local_rank = [int(os.environ.get(k,d)) for k,d in [('RANK','0'),('WORLD_SIZE','1'),('LOCAL_RANK','0')]]
@@ -1075,7 +1082,7 @@ def main(argv=None, epoch_callback=None):
                           rng_states=rng_states, run_mode='finetune' if args.finetune else 'resume' if args.resume else 'fresh',
                           source_checkpoint=args.finetune or args.resume,
                           source_config=saved['config'] if saved else None,
-                          selected_books=list(books or ('A', 'B')) if loaders[0].dataset.source_layout else None,
+                          selected_books=list(loaders[0].dataset.selected_books) if loaders[0].dataset.source_layout else None,
                           source_split_manifest_sha256=saved.get('split_manifest_sha256') if saved else None,
                           negative_target_reference=target_reference)
             kwargs['checkpoint_every'] = args.checkpoint_every

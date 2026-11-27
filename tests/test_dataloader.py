@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from dataloader import create_dataloaders
-from test_dataset import make_synthetic, make_manifest, make_book_lines, make_book_c, make_flat_books
+from test_dataset import make_synthetic, make_manifest, make_book_lines, make_book_c, make_flat_books, make_named_books
 
 
 @pytest.mark.parametrize('ratios,counts', [((.8,.1,.1),(16,2,2)), ((.6,.2,.2),(12,4,4))])
@@ -111,3 +111,23 @@ def test_flat_books_can_train_on_all_page_split_lines(tmp_path, monkeypatch):
     monkeypatch.setattr('train.validate_objective', check_flag)
     with pytest.raises(RuntimeError, match='parsed no-balance flag'):
         main(['--dataset', str(root), '--run-name', 'parse_only', '--no-balance-books'])
+
+
+def test_named_books_balance_replay_and_keep_pages_disjoint(tmp_path):
+    from collections import Counter
+    from parameters import Config
+    from train import build_loaders
+
+    root = make_named_books(tmp_path / 'ArabicData2')
+    loaders = create_dataloaders(root, dataset_type='real', num_workers=0, seed=42)
+    assert [len(loader.dataset) for loader in loaders] == [64, 8, 8]
+    for loader in loaders:
+        counts = Counter(r['book_id'] for r in loader.dataset.records)
+        assert counts['P3475'] == counts['P400']
+    groups = [{r['group_id'] for r in loader.dataset.records} for loader in loaders]
+    assert all(not groups[i] & groups[j] for i in range(3) for j in range(i + 1, 3))
+    ids = {name: [r['sample_id'] for r in loader.dataset.records]
+           for name, loader in zip(('train', 'val', 'test'), loaders)}
+    replay = build_loaders(root, Config(dataset_type='real', num_workers=0, split_seed=999), ids)
+    assert [[r['sample_id'] for r in loader.dataset.records] for loader in replay] == list(ids.values())
+    assert replay[0].dataset.selected_books == ('P3475', 'P400')

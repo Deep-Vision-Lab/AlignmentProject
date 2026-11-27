@@ -95,21 +95,25 @@ class AlignmentModel(nn.Module):
                 raise ValueError('Ragged images carry their own exact valid-window lengths')
             starts = [window_starts(x.shape[-1], self.window_width, self.stride, shift_last=True)
                       for x in images]
-            if any(x.ndim != 3 or x.shape[-2] != images[0].shape[-2] for x in images):
-                raise ValueError('Ragged lines need [C,H,W] with a common encoder height')
+            if any(x.ndim != 3 or x.shape[0] != images[0].shape[0] for x in images):
+                raise ValueError('Ragged lines need [C,H,W] with consistent channels')
             if window_tensors is not None:
                 if len(window_tensors) != len(images) or any(
-                        tuple(w.shape) != (len(row), images[0].shape[0], images[0].shape[1], self.window_width)
-                        for w, row in zip(window_tensors, starts)):
+                        tuple(w.shape) != (len(row), x.shape[0], x.shape[1], self.window_width)
+                        for w, x, row in zip(window_tensors, images, starts)):
                     raise ValueError('Pre-extracted windows disagree with image/window geometry')
-                windows = torch.cat(window_tensors)
+                window_rows = window_tensors
             else:
-                windows = torch.cat([torch.stack([x[..., s:s+self.window_width] for s in row])
-                                     for x, row in zip(images, starts)])
+                window_rows = [torch.stack([x[..., s:s+self.window_width] for s in row])
+                               for x, row in zip(images, starts)]
             # No artificial sequence enters the CNN, including its BatchNorm.
-            encoded = self.cnn(windows)
             lengths = [len(row) for row in starts]
-            locals_ = list(encoded.split(lengths))
+            if len({x.shape[-2] for x in images}) == 1:
+                locals_ = list(self.cnn(torch.cat(window_rows)).split(lengths))
+            else:
+                # Full-height windows can differ in height; encode each real
+                # line without resizing or inserting artificial CNN pixels.
+                locals_ = [self.cnn(row) for row in window_rows]
             if self.rtl:
                 locals_ = [x.flip(0) for x in locals_]
                 starts = [list(reversed(row)) for row in starts]

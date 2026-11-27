@@ -273,9 +273,14 @@ def synthetic_features(session, image):
     """Explicit external-image inference; never alter saved-test membership."""
     config = session.config
     _, tensor, geometry = prepare_image(image, (config.image_height, config.image_width),
-        config.grayscale, config.crop, augment=False, binarize=config.binarize)
+        config.grayscale, config.crop, augment=False, binarize=config.binarize,
+        preserve_aspect_ratio=config.preserve_aspect_ratio,
+        original_image_size=config.original_image_size,
+        window_width=config.window_width if config.variable_length_windows else None,
+        window_stride=config.window_stride if config.variable_length_windows else None)
     with torch.inference_mode():
-        output = session.model(tensor[None].to(session.device))
+        output = session.model([tensor.to(session.device)] if config.variable_length_windows
+                               else tensor[None].to(session.device))
     valid = output['token_valid'][0]
     features = {key: output[key][0][valid].detach().float().cpu() for key in ('local', 'context', 'fused')}
     if any(not torch.isfinite(value).all() for value in features.values()):

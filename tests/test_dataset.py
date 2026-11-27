@@ -98,6 +98,19 @@ def make_flat_books(root, pages=30):
     return root
 
 
+def make_named_books(root, pages=20):
+    """New ArabicData2 layout: two named books with same-stem line pairs."""
+    for book, lines_per_page in (('P3475', 2), ('P400', 3)):
+        (root / book / 'images').mkdir(parents=True, exist_ok=True)
+        (root / book / 'text').mkdir()
+        for page in range(pages):
+            for line in range(lines_per_page):
+                stem = f'{book}_Di_{page:03d}_line_{line + 1:03d}'
+                Image.new('L', (80, 32), 180).save(root / book / 'images' / f'{stem}.png')
+                (root / book / 'text' / f'{stem}.txt').write_text('سا لم', encoding='utf-8')
+    return root
+
+
 def test_synthetic(tmp_path):
     root = make_synthetic(tmp_path / 'synthetic')
     ds = AlignmentDataset(root)
@@ -146,6 +159,20 @@ def test_flat_books_use_matching_files_and_page_groups(tmp_path):
     (root / 'BookA/1.txt').unlink()
     with pytest.raises(ValueError, match='same-stem TXT'):
         AlignmentDataset(root, dataset_type='real', books=('A', 'B'))
+
+
+def test_named_books_default_and_matching_page_groups(tmp_path):
+    root = make_named_books(tmp_path / 'ArabicData2')
+    ds = AlignmentDataset(root)
+    assert ds.source_layout == 'book_named' and len(ds) == 100
+    assert ds.selected_books == ('P3475', 'P400')
+    assert len({r['group_id'] for r in ds.records}) == 40
+    assert ds[0]['text'] == 'سا لم'
+    assert ds[0]['book_id'] == 'P3475'
+    assert ds[0]['image'].shape == (1, 128, 1024)
+    (root / 'P400/text/P400_Di_000_line_001.txt').unlink()
+    with pytest.raises(ValueError, match='same-stem TXT'):
+        AlignmentDataset(root)
 
 
 @pytest.mark.parametrize('anchor_index', [False, True])

@@ -321,7 +321,8 @@ class EvaluationSession:
                           CNN=c.cnn_type, Transformer=c.transformer_type, Embedding_dimension=c.embedding_dim,
                           Transformer_layers=len(self.model.transformer.layers), Heads=self.model.transformer.heads,
                           Window_width=c.window_width, Window_stride=c.window_stride,
-                          Image_size=f'{c.image_height}x{c.image_width}', RTL=c.rtl,
+                          Image_size='original cropped size' if c.original_image_size else f'{c.image_height}x{c.image_width}',
+                          RTL=c.rtl,
                           Parameter_count=sum(p.numel() for p in self.model.parameters()), Device=str(self.device),
                           Crop=c.crop, Grayscale=c.grayscale, Binarize=c.binarize,
                           Split_manifest_SHA256=saved['split_manifest_sha256'])
@@ -366,6 +367,7 @@ class EvaluationSession:
                                                 c.grayscale, c.crop, bbox=side.get('bbox'),
                                                 augment=False, binarize=c.binarize,
                                                 preserve_aspect_ratio=c.preserve_aspect_ratio,
+                                                original_image_size=c.original_image_size,
                                                 window_width=c.window_width if c.variable_length_windows else None,
                                                 window_stride=c.window_stride if c.variable_length_windows else None,
                                                 foreground_threshold=c.space_foreground_threshold)
@@ -1918,6 +1920,7 @@ def save_pair_artifacts(session, result, directory):
         prepared, _, _ = prepare_image(record['image'], (c.image_height, c.image_width), c.grayscale,
                                         c.crop, record.get('bbox'), False, c.binarize,
                                         preserve_aspect_ratio=c.preserve_aspect_ratio,
+                                        original_image_size=c.original_image_size,
                                         window_width=c.window_width if c.variable_length_windows else None,
                                         window_stride=c.window_stride if c.variable_length_windows else None,
                                         foreground_threshold=c.space_foreground_threshold)

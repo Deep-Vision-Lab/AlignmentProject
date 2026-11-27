@@ -52,6 +52,35 @@ def test_aspect_geometry_and_short_boundary(tmp_path):
     assert source_interval(0, gs, 16, 8) == [0., 4.]
 
 
+def test_original_size_full_height_windows_and_mixed_height_batch(tmp_path):
+    Image.fromarray(np.full((24, 49), 200, np.uint8)).save(tmp_path/'a.png')
+    Image.fromarray(np.full((37, 81), 180, np.uint8)).save(tmp_path/'b.png')
+    rows = [prepare_image(tmp_path/f'{name}.png', (32, 64), crop='none',
+                          preserve_aspect_ratio=True, original_image_size=True,
+                          window_width=16, window_stride=8)
+            for name in ('a', 'b')]
+    assert [tuple(row[1].shape) for row in rows] == [(1, 24, 49), (1, 37, 81)]
+    assert [row[2]['model_size'] for row in rows] == [[49, 24], [81, 37]]
+    assert [row[2]['scale_x'] for row in rows] == [1, 1]
+    assert [row[2]['window_starts'][-1] for row in rows] == [33, 65]
+    model = AlignmentModel(cnn_type='simple', pretrained_cnn=False, window_width=16,
+                           stride=8, variable_length_windows=True, local_dropout=0).eval()
+    images = [row[1] for row in rows]
+    windows = [torch.stack([image[..., start:start+16] for start in row[2]['window_starts']])
+               for image, row in zip(images, rows)]
+    assert [tuple(w.shape[2:]) for w in windows] == [(24, 16), (37, 16)]
+    output = model(images, window_tensors=windows)
+    assert output['token_valid'].sum(1).tolist() == [6, 10]
+    assert output['window_starts'][0, :6].tolist() == list(reversed(rows[0][2]['window_starts']))
+    loss, stats = compute_loss(output, ['ابتث', 'ابتثجح'], OrthogonalCharEmbedding(128),
+                               replace(_config(), original_image_size=True))
+    assert stats['evaluated'] == 2 and torch.isfinite(loss)
+    loss.backward()
+    assert model.cnn.projection[0].weight.grad.abs().sum() > 0
+    with pytest.raises(ValueError, match='requires variable-width'):
+        prepare_image(tmp_path/'a.png', original_image_size=True)
+
+
 def test_ragged_padding_does_not_change_valid_context_or_gradients():
     torch.manual_seed(2)
     model = AlignmentModel(cnn_type='simple', pretrained_cnn=False, window_width=16, stride=8,

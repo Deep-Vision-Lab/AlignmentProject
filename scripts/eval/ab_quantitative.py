@@ -159,6 +159,7 @@ def extract_features(session, pairs, output, representation):
                     _, tensor, geometry = prepare_image(canonical['image'], (session.config.image_height, session.config.image_width),
                         session.config.grayscale, session.config.crop, augment=False, binarize=session.config.binarize,
                         preserve_aspect_ratio=session.config.preserve_aspect_ratio,
+                        original_image_size=session.config.original_image_size,
                         window_width=session.config.window_width if session.config.variable_length_windows else None,
                         window_stride=session.config.window_stride if session.config.variable_length_windows else None,
                         foreground_threshold=session.config.space_foreground_threshold)
