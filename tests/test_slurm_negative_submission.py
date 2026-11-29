@@ -109,15 +109,17 @@ def test_drop_preset_discovers_new_arabicdata2_books(tmp_path):
     env = dict(os.environ, PATH=f'{fake_bin}:{os.environ["PATH"]}',
                DATASET_PATH=str(root), RUN_NAME='named_books_parse_only')
     env.pop('BOOKS', None)
+    env.pop('ORIGINAL_IMAGE_SIZE', None)
     submitted = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'c'],
                                cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
     assert submitted[submitted.index('--books') + 1] == 'P3475,P400'
-    assert '--original-image-size' in submitted
-    env['ORIGINAL_IMAGE_SIZE'] = '0'
-    legacy = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'c'],
-                            cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
-    assert '--original-image-size' not in legacy
-    fixed = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh'],
+    assert '--preserve-aspect-ratio' in submitted
+    assert '--original-image-size' not in submitted
+    default = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh'],
+                             cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
+    assert '--preserve-aspect-ratio' in default
+    assert '--original-image-size' not in default
+    fixed = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'fixed'],
                            cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
     assert fixed[fixed.index('--books') + 1] == 'P3475,P400'
     assert fixed[fixed.index('--image-height') + 1] == '128'

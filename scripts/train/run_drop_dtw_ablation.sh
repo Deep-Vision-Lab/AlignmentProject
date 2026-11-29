@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Offline BGU SLURM presets. Default/fixed and b use global 128x1024 with Drop-DTW.
+# Offline BGU SLURM presets. Default c normalizes height and preserves line width ratios.
 # All four runs keep the same group split, seed, architecture and typed negatives.
 set -euo pipefail
-MODE="${1:-fixed}"
+MODE="${1:-c}"
 case "$MODE" in
     fixed|baseline|a|b|c) ;;
     *) echo "Usage: RUN_NAME=unique [DATASET_PATH=...] [GPUS=2] bash $0 [fixed|baseline|a|b|c]" >&2; exit 2 ;;
 esac
 if (( $# )); then shift; fi
-default_original_size=0
-if [[ "$MODE" == a || "$MODE" == c ]]; then default_original_size=1; fi
-original_size="${ORIGINAL_IMAGE_SIZE:-$default_original_size}"
+original_size="${ORIGINAL_IMAGE_SIZE:-0}"
 if [[ "$original_size" != 0 && "$original_size" != 1 ]]; then
     echo 'ORIGINAL_IMAGE_SIZE must be 0 or 1' >&2; exit 2
 fi
