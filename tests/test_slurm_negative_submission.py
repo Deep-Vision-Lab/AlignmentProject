@@ -117,6 +117,15 @@ def test_drop_preset_discovers_new_arabicdata2_books(tmp_path):
     legacy = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'c'],
                             cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
     assert '--original-image-size' not in legacy
+    fixed = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh'],
+                           cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
+    assert fixed[fixed.index('--books') + 1] == 'P3475,P400'
+    assert fixed[fixed.index('--image-height') + 1] == '128'
+    assert fixed[fixed.index('--image-width') + 1] == '1024'
+    assert fixed[fixed.index('--alignment-loss') + 1] == 'soft_drop_dtw'
+    assert '--preserve-aspect-ratio' not in fixed
+    assert '--original-image-size' not in fixed
+    assert '--variable-width-images' not in fixed
 
 
 def test_negative_environment_variable_is_rejected_instead_of_ignored():

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Offline BGU SLURM presets. First argument: baseline | a | b | c.
+# Offline BGU SLURM presets. Default/fixed and b use global 128x1024 with Drop-DTW.
 # All four runs keep the same group split, seed, architecture and typed negatives.
 set -euo pipefail
-MODE="${1:-}"
+MODE="${1:-fixed}"
 case "$MODE" in
-    baseline|a|b|c) ;;
-    *) echo "Usage: RUN_NAME=unique [DATASET_PATH=...] [GPUS=2] bash $0 baseline|a|b|c" >&2; exit 2 ;;
+    fixed|baseline|a|b|c) ;;
+    *) echo "Usage: RUN_NAME=unique [DATASET_PATH=...] [GPUS=2] bash $0 [fixed|baseline|a|b|c]" >&2; exit 2 ;;
 esac
-shift
+if (( $# )); then shift; fi
 default_original_size=0
 if [[ "$MODE" == a || "$MODE" == c ]]; then default_original_size=1; fi
 original_size="${ORIGINAL_IMAGE_SIZE:-$default_original_size}"
@@ -42,7 +42,7 @@ if [[ "$MODE" == a || "$MODE" == c ]]; then
     # activations for every window and can exhaust a 24 GB RTX 4090.
     default_batch_size=2
 fi
-if [[ "$MODE" == b || "$MODE" == c ]]; then
+if [[ "$MODE" == fixed || "$MODE" == b || "$MODE" == c ]]; then
     objective=(--alignment-loss soft_drop_dtw --enable-padding-drop --enable-space-drop
                --enable-positive-coverage-constraint --min-positive-text-coverage 0.9
                --space-detection-mode foreground_ratio --space-foreground-threshold 0.05
