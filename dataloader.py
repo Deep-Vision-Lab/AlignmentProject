@@ -9,8 +9,43 @@ import random
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
+from torch.utils.data import Sampler
 
 from dataset import AlignmentDataset
+
+
+class BalancedDomainSampler(Sampler):
+    """Equal examples per training domain each epoch, with deterministic DDP sharding."""
+    def __init__(self, dataset, seed=42, rank=0, world_size=1):
+        self.seed, self.rank, self.world_size, self.epoch = seed, rank, world_size, 0
+        self.groups = {}
+        for index, record in enumerate(dataset.records):
+            domains = {side.get('domain_id') or record.get('book_id')
+                       for side in record['sides']}
+            if len(domains) != 1 or None in domains:
+                raise ValueError('Domain balancing requires one known manuscript/font domain per sample')
+            self.groups.setdefault(next(iter(domains)), []).append(index)
+        if len(self.groups) < 2:
+            raise ValueError('Font adversarial training requires at least two training domains')
+        total = max(map(len, self.groups.values())) * len(self.groups)
+        self.per_rank = (total + world_size - 1) // world_size
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __len__(self):
+        return self.per_rank
+
+    def __iter__(self):
+        rng = random.Random(self.seed + self.epoch)
+        take = max(map(len, self.groups.values()))
+        indices = [index for _, pool in sorted(self.groups.items())
+                   for index in (pool + [rng.choice(pool) for _ in range(take - len(pool))])]
+        rng.shuffle(indices)
+        missing = self.per_rank * self.world_size - len(indices)
+        original = tuple(indices)
+        indices.extend(original[i % len(original)] for i in range(missing))
+        return iter(indices[self.rank::self.world_size])
 
 
 def collate_samples(samples, *, variable_images=False):

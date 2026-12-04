@@ -6,6 +6,7 @@ from torch.nn import functional as F
 from cnn_encoder import CNNEncoder
 from transformer_encoder import TransformerEncoder
 from window_geometry import window_starts
+from font_adversarial import reverse_gradient
 
 
 def extract_windows(images, window_width=32, stride=16):
@@ -72,7 +73,9 @@ class AlignmentModel(nn.Module):
                  window_width=32, stride=16, pretrained_cnn=True, use_positional_encoding=False,
                  input_channels=1, local_dropout=.10, transformer_dropout=0., rtl=True,
                  fusion_mode='concat', use_gated_fusion=0, transformer_layers=0,
-                 transformer_heads=0, cnn_layers=3, variable_length_windows=False):
+                 transformer_heads=0, cnn_layers=3, variable_length_windows=False,
+                 font_adversarial=False, font_domain_count=0, font_feature_source='local',
+                 font_classifier_hidden_dim=128):
         super().__init__()
         self.window_width, self.stride, self.rtl = window_width, stride, rtl
         self.variable_length_windows = variable_length_windows
@@ -85,9 +88,17 @@ class AlignmentModel(nn.Module):
         self.fusion = SelectableFusion(embedding_dim, self.transformer.dim, embedding_dim,
                                        self.fusion_mode, self.use_gated_fusion)
         self.fusion_norm = nn.LayerNorm(embedding_dim)
+        self.font_classifiers = nn.ModuleDict()
+        if font_adversarial:
+            sources = ('local', 'fused') if font_feature_source == 'local_fused' else (font_feature_source,)
+            for source in sources:
+                dim = self.transformer.dim if source == 'context' else embedding_dim
+                self.font_classifiers[source] = nn.Sequential(
+                    nn.Linear(dim, font_classifier_hidden_dim), nn.ReLU(),
+                    nn.Linear(font_classifier_hidden_dim, font_domain_count))
 
     def forward(self, images, token_valid=None, valid_widths=None, space_confidence=None,
-                window_tensors=None):
+                window_tensors=None, font_grl_coefficient=None):
         if isinstance(images, (list, tuple)):
             if not self.variable_length_windows:
                 raise ValueError('Ragged image batches require variable_length_windows')
@@ -134,7 +145,7 @@ class AlignmentModel(nn.Module):
                     raise ValueError('Space-confidence length must match real window count')
                 confidence = torch.nn.utils.rnn.pad_sequence(
                     [row.flip(0) if self.rtl else row for row in rows], batch_first=True)
-            return self._finish(local, valid, physical, starts_tensor, confidence)
+            return self._finish(local, valid, physical, starts_tensor, confidence, font_grl_coefficient)
         windows = extract_windows(images, self.window_width, self.stride)
         b, t, c, h, w = windows.shape
         # One projection/dropout draw; the SAME local tensor feeds both branches.
@@ -167,14 +178,19 @@ class AlignmentModel(nn.Module):
             raise ValueError('Space-confidence shape must match token validity')
         if self.rtl and space_confidence is not None:
             confidence = confidence.flip(1)
-        return self._finish(local, valid, physical, starts_tensor, confidence)
+        return self._finish(local, valid, physical, starts_tensor, confidence, font_grl_coefficient)
 
-    def _finish(self, local, valid, physical, starts_tensor, confidence):
+    def _finish(self, local, valid, physical, starts_tensor, confidence, font_grl_coefficient=None):
         context = self.transformer(local, valid)
         fused, gate = self.fusion(local, context)
         pre_l2 = self.fusion_norm(fused)
         fused = F.normalize(pre_l2.float(), dim=-1)
+        representations = dict(local=local, context=context, fused=fused)
+        font_logits = ({source: head(reverse_gradient(representations[source], font_grl_coefficient))
+                        for source, head in self.font_classifiers.items()}
+                       if font_grl_coefficient is not None else {})
         return dict(local=local, context=context, fused=fused, fused_pre_l2=pre_l2,
                     token_valid=valid, physical_window_indices=physical,
                     window_starts=starts_tensor, space_confidence=confidence,
-                    fusion_gate=gate, fusion_gate_stats=_gate_stats(gate[valid] if gate is not None else None))
+                    fusion_gate=gate, fusion_gate_stats=_gate_stats(gate[valid] if gate is not None else None),
+                    font_logits=font_logits)

@@ -46,6 +46,26 @@ def test_offline_wrapper_forwards_all_negative_flags(tmp_path):
     assert (ROOT / 'scripts/train/train.sbatch').read_text().count('"$@"') == 1
 
 
+def test_offline_wrapper_forwards_font_adversarial_flags(tmp_path):
+    fake_bin = tmp_path / 'bin'; fake_bin.mkdir()
+    sbatch = fake_bin / 'sbatch'
+    sbatch.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+    sbatch.chmod(0o755)
+    uname = fake_bin / 'uname'
+    uname.write_text('#!/usr/bin/env bash\nprintf "Linux\\n"\n')
+    uname.chmod(0o755)
+    flags = ['--font-adversarial', '--font-loss-weight', '0.1',
+             '--font-grl-lambda', '1', '--font-grl-schedule', 'dann',
+             '--font-feature-source', 'local_fused',
+             '--font-classifier-hidden-dim', '128']
+    env = dict(os.environ, PATH=f'{fake_bin}:{os.environ["PATH"]}',
+               RUN_NAME='font_dann_test')
+    lines = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'c', *flags],
+                           cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
+    assert '--job-name=font_dann_test' in lines
+    assert lines[-len(flags):] == flags
+
+
 def test_invalid_concat_gate_fails_before_submission(tmp_path):
     env = dict(os.environ, FUSION_MODE='concat', USE_GATED_FUSION='1')
     completed = subprocess.run(['bash', 'scripts/train/train.sh', 'real'],

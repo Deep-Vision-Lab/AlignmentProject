@@ -107,10 +107,27 @@ class Config:
     num_workers: int = 4
     use_amp: bool = True
     seed: int = 42
+    font_adversarial: bool = False
+    font_loss_weight: float = 0.1
+    font_grl_lambda: float = 1.0
+    font_grl_schedule: str = 'dann'  # constant, linear, or DANN sigmoid
+    font_feature_source: str = 'local'  # local, context, fused, local_fused
+    font_classifier_hidden_dim: int = 128
+    font_domain_names: str = ''  # resolved from training split and saved in checkpoint
 
 
 def validate_objective(config):
     import math
+    if (config.font_loss_weight < 0 or not math.isfinite(config.font_loss_weight)
+            or config.font_grl_lambda < 0 or not math.isfinite(config.font_grl_lambda)
+            or config.font_grl_schedule not in {'constant', 'linear', 'dann'}
+            or config.font_feature_source not in {'local', 'context', 'fused', 'local_fused'}
+            or config.font_classifier_hidden_dim < 1):
+        raise ValueError('Invalid font-adversarial configuration')
+    if config.font_adversarial:
+        names = config.font_domain_names.split(',')
+        if len(names) < 2 or any(not name for name in names) or len(set(names)) != len(names):
+            raise ValueError('Font adversarial training requires at least two unique training domains')
     if not config.enable_negative_samples and (config.negative_dtw_weight or
             config.negative_loss_type == 'hybrid_typed' and
             (config.strong_negative_weight or config.wrong_letter_weight or config.order_negative_weight)):

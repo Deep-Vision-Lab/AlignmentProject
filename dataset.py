@@ -580,9 +580,13 @@ class AlignmentDataset(Dataset):
                 text = resolve(side.get('text_original_path') or side['text'])
                 group = str(side.get('group_id') or side.get('page_id') or side.get('page_dir') or group)
             mask = side.get('alignment_mask_path') or side.get('mask')
+            domain = side.get('font_id') or side.get('manuscript_id') or side.get('writer_id')
+            if domain is None and p.parent.name == 'linesImages':
+                domain = p.parents[2].name  # manuscript enclosing the page directory
             return dict(image=image, text=text, mask=resolve(mask) if mask else None,
                         equivalent_transcripts=side.get('equivalent_transcripts', []),
-                        group_id=group, bbox=side.get('bbox'))
+                        group_id=group, bbox=side.get('bbox'),
+                        domain_id=str(domain) if domain is not None else None)
 
         if self.source_layout == 'book_lines':
             # ArabicData exports already-cropped physical lines. BoundingBoxes
@@ -602,7 +606,8 @@ class AlignmentDataset(Dataset):
                         text_path = None
                     side = dict(image=resolve(row['image_path']), text=text_path,
                                 raw_text=row.get('raw_text'), mask=None,
-                                equivalent_transcripts=[], group_id=page, bbox=None)
+                                equivalent_transcripts=[], group_id=page, bbox=None,
+                                domain_id=f'{book}:{row["writer_id"]}')
                     self.records.append(dict(sides=[side], sample_id=f'Book{book}:{line_id}',
                                              label=None, split=None, anchor_id='', book_id=book,
                                              source_pairs=[str(o['pair_id']) for o in row.get('source_occurrences', [])
@@ -621,7 +626,7 @@ class AlignmentDataset(Dataset):
                         raise ValueError(f'{images[stem]}: expected {book}_<page>_line_<number>')
                     side = dict(image=str(images[stem].resolve()), text=str(texts[stem].resolve()),
                                 raw_text=None, mask=None, equivalent_transcripts=[],
-                                group_id=f'book:{book}:{page}', bbox=None)
+                                group_id=f'book:{book}:{page}', bbox=None, domain_id=book)
                     self.records.append(dict(sides=[side], sample_id=f'{book}:{stem}',
                                              label=None, split=None, anchor_id='', book_id=book,
                                              source_pairs=[]))
@@ -649,7 +654,8 @@ class AlignmentDataset(Dataset):
                     manuscript, page = pages[line]
                     side = dict(image=resolve(images[line].resolve()), text=resolve(texts[line].resolve()),
                                 raw_text=None, mask=None, equivalent_transcripts=[],
-                                group_id=f'book:{book}:{manuscript}:{page}', bbox=None)
+                                group_id=f'book:{book}:{manuscript}:{page}', bbox=None,
+                                domain_id=f'{book}:{manuscript}')
                     self.records.append(dict(sides=[side], sample_id=f'Book{book}:{line}',
                                              label=None, split=None, anchor_id='', book_id=book,
                                              source_pairs=[]))
@@ -772,6 +778,8 @@ class AlignmentDataset(Dataset):
                     text2=texts[1] if len(texts) == 2 else None, mask=masks[-1],
                     sample_id=record['sample_id'], group_id=record['group_id'], label=record['label'],
                     anchor_id=record['anchor_id'], book_id=record.get('book_id'), geometry=geometries,
+                    domain_names=[side.get('domain_id') or record.get('book_id')
+                                  for side in record['sides']],
                     image_paths=[s['image'] for s in record['sides']],
                     windows=window_tensors[0],
                     windows2=window_tensors[1] if len(window_tensors) == 2 else None,
