@@ -109,9 +109,6 @@ class Config:
     seed: int = 42
     font_adversarial: bool = False
     font_loss_weight: float = 0.1
-    font_blank_confidence: float = 0.8  # exclude near-empty windows from font supervision
-    font_checkpoint_metric: str = 'alignment_loss'  # or cross_font_dice (requires annotated validation pairs)
-    font_balance_sampling: bool = False  # also enable identical sampler for baseline controls
     font_grl_lambda: float = 1.0
     font_grl_schedule: str = 'dann'  # constant, linear, or DANN sigmoid
     font_feature_source: str = 'local'  # local, context, fused, local_fused
@@ -122,8 +119,6 @@ class Config:
 def validate_objective(config):
     import math
     if (config.font_loss_weight < 0 or not math.isfinite(config.font_loss_weight)
-            or config.font_checkpoint_metric not in {'alignment_loss', 'cross_font_dice'}
-            or not 0 < config.font_blank_confidence <= 1
             or config.font_grl_lambda < 0 or not math.isfinite(config.font_grl_lambda)
             or config.font_grl_schedule not in {'constant', 'linear', 'dann'}
             or config.font_feature_source not in {'local', 'context', 'fused', 'local_fused'}

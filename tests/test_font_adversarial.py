@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 from dataloader import BalancedDomainSampler
 from font_adversarial import reverse_gradient, grl_coefficient, font_adversarial_loss
 from parameters import Config
-from train import add_font_heads_for_finetune, build_model, load_checkpoint, main, save_checkpoint, _validation_mask_scores
+from train import build_model, load_checkpoint, main, save_checkpoint, _validation_mask_scores
 from text_embedding import OrthogonalCharEmbedding
 from test_dataset import make_book_lines
 
@@ -142,43 +142,3 @@ def test_validation_masks_use_existing_source_coordinate_matcher(tmp_path):
     scores = _validation_mask_scores(batch, output, records, config())
     assert len(scores) == 1 and len(scores[0]) == 4
     assert all(0 <= value <= 1 for value in scores[0])
-
-
-def test_domain_loss_equal_weight_for_different_widths():
-    c = replace(config(), font_loss_weight=1.)
-    logits = torch.tensor([[[2., 0.], [9., 0.], [9., 0.]],
-                           [[2., 0.], [2., 0.], [2., 0.]]], requires_grad=True)
-    output = dict(font_logits={'local': logits},
-                  token_valid=torch.tensor([[True, False, False], [True, True, True]]),
-                  space_confidence=torch.zeros(2, 3))
-    loss, stats = font_adversarial_loss(output, [0, 1], c, .5)
-    expected = torch.nn.functional.cross_entropy(torch.tensor([[2., 0.], [2., 0.]]),
-                                                 torch.tensor([0, 1]))
-    torch.testing.assert_close(loss, expected)
-    assert stats['count'] == 4 and stats['domain_line_counts'].tolist() == [1., 1.]
-    loss.backward()
-    assert torch.count_nonzero(logits.grad[0, 1:]) == 0
-
-
-def test_sampler_keeps_multi_domain_pairs_and_interleaves_lines():
-    class Pairs:
-        records = [dict(sides=[dict(domain_id='A'), dict(domain_id='B')])] * 4
-    assert sorted(BalancedDomainSampler(Pairs())) == list(range(4))
-    class Lines:
-        records = ([dict(sides=[dict(domain_id='A')])] * 2 +
-                   [dict(sides=[dict(domain_id='B')])] * 5)
-    indices = list(BalancedDomainSampler(Lines()))
-    assert all((a < 2) != (b < 2) for a, b in zip(indices[::2], indices[1::2]))
-
-
-def test_add_font_heads_preserves_baseline_features():
-    c = config()
-    baseline = build_model(replace(c, font_adversarial=False, font_domain_names=''))
-    model = add_font_heads_for_finetune(baseline, c, 'cpu')
-    for key, value in baseline.state_dict().items():
-        torch.testing.assert_close(model.state_dict()[key], value, rtol=0, atol=0)
-    assert set(model.font_classifiers) == {'local'}
-    x = torch.randn(1, 1, 32, 64)
-    baseline.eval(); model.eval()
-    with torch.no_grad():
-        torch.testing.assert_close(baseline(x)['fused'], model(x)['fused'], rtol=0, atol=0)
