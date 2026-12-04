@@ -15,19 +15,33 @@ from dataset import AlignmentDataset
 
 
 class BalancedDomainSampler(Sampler):
-    """Equal examples per training domain each epoch, with deterministic DDP sharding."""
+    """Interleave domain groups deterministically before DDP sharding.
+
+    Single-domain samples are oversampled to equal group sizes. Multi-domain
+    pairs are kept intact and sampled once; the loss balances their individual
+    line domains. A global batch with >=2 records normally sees multiple
+    domains when the single-domain groups are nonempty.
+    """
     def __init__(self, dataset, seed=42, rank=0, world_size=1):
         self.seed, self.rank, self.world_size, self.epoch = seed, rank, world_size, 0
         self.groups = {}
+        side_counts = set()
+        all_domains = set()
         for index, record in enumerate(dataset.records):
-            domains = {side.get('domain_id') or record.get('book_id')
-                       for side in record['sides']}
-            if len(domains) != 1 or None in domains:
-                raise ValueError('Domain balancing requires one known manuscript/font domain per sample')
-            self.groups.setdefault(next(iter(domains)), []).append(index)
-        if len(self.groups) < 2:
-            raise ValueError('Font adversarial training requires at least two training domains')
-        total = max(map(len, self.groups.values())) * len(self.groups)
+            domains = tuple(side.get('domain_id') or record.get('book_id')
+                            for side in record['sides'])
+            if not domains or None in domains:
+                raise ValueError('Domain balancing requires a known domain for each line')
+            side_counts.add(len(domains))
+            all_domains.update(domains)
+            self.groups.setdefault(tuple(sorted(set(domains))), []).append(index)
+        if len(all_domains) < 2:
+            raise ValueError('Font balancing requires at least two training domains')
+        if len(side_counts) != 1:
+            raise ValueError('Mixed single-line and paired records require separate loaders')
+        self.oversample = all(len(group) == 1 for group in self.groups)
+        total = (max(map(len, self.groups.values())) * len(self.groups)
+                 if self.oversample else sum(map(len, self.groups.values())))
         self.per_rank = (total + world_size - 1) // world_size
 
     def set_epoch(self, epoch):
@@ -39,9 +53,17 @@ class BalancedDomainSampler(Sampler):
     def __iter__(self):
         rng = random.Random(self.seed + self.epoch)
         take = max(map(len, self.groups.values()))
-        indices = [index for _, pool in sorted(self.groups.items())
-                   for index in (pool + [rng.choice(pool) for _ in range(take - len(pool))])]
-        rng.shuffle(indices)
+        pools = []
+        for _, pool in sorted(self.groups.items()):
+            values = list(pool)
+            if self.oversample:
+                values += [rng.choice(pool) for _ in range(take - len(pool))]
+            rng.shuffle(values)
+            pools.append(values)
+        # Keep a stable randomized group order within an epoch, so consecutive
+        # slots cycle through domains rather than clustering by manuscript.
+        rng.shuffle(pools)
+        indices = [pool[i] for i in range(take) for pool in pools if i < len(pool)]
         missing = self.per_rank * self.world_size - len(indices)
         original = tuple(indices)
         indices.extend(original[i % len(original)] for i in range(missing))

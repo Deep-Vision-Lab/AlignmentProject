@@ -51,6 +51,19 @@ def build_model(config, initialize=True):
                           font_classifier_hidden_dim=config.font_classifier_hidden_dim)
 
 
+def add_font_heads_for_finetune(source_model, config, device):
+    """Preserve every alignment tensor; permit only newly initialized font heads."""
+    if source_model.font_classifiers or not config.font_adversarial:
+        raise ValueError('Expected a baseline model and an enabled target font classifier')
+    target = build_model(config, initialize=False).to(device)
+    missing, unexpected = target.load_state_dict(source_model.state_dict(), strict=False)
+    expected_missing = {k for k in target.state_dict() if k.startswith('font_classifiers.')}
+    if unexpected or set(missing) != expected_missing or not expected_missing:
+        raise ValueError(f'Unexpected alignment-state change: missing={missing}, unexpected={unexpected}')
+    target.cnn.initialization = source_model.cnn.initialization
+    return target
+
+
 def resolve_device(device='auto', local_rank=0):
     if device == 'auto':
         if torch.cuda.is_available():
@@ -168,8 +181,8 @@ def build_loaders(dataset, config, split_ids=None, books=None):
                               grayscale=config.grayscale, crop=config.crop, binarize=config.binarize,
                               preserve_aspect_ratio=config.preserve_aspect_ratio,
                               original_image_size=config.original_image_size,
-                              window_width=config.window_width if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows or config.font_adversarial else None,
-                              window_stride=config.window_stride if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows or config.font_adversarial else None,
+                              window_width=config.window_width if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows or config.font_adversarial or config.font_balance_sampling else None,
+                              window_stride=config.window_stride if config.alignment_loss == 'soft_drop_dtw' or config.variable_length_windows or config.font_adversarial or config.font_balance_sampling else None,
                               space_foreground_threshold=config.space_foreground_threshold)
     for loader in loaders[:2]:
         loader.dataset.negative_config = config if negatives_enabled(config) else None
@@ -184,7 +197,7 @@ def _training_domains(dataset):
     return sorted(names)
 
 
-def _validation_mask_scores(batch, output, records, config):
+def _validation_mask_scores(batch, output, records, config, *, cross_domain_only=False):
     """Existing image-only route and source-coordinate masks, GT used only afterward."""
     from evaluate import match_features, region_mask, score_mask
     from PIL import Image
@@ -193,6 +206,9 @@ def _validation_mask_scores(batch, output, records, config):
     for index, sample_id in enumerate(batch['sample_id']):
         record = records[sample_id]
         if len(record['sides']) != 2 or any(not side.get('mask') for side in record['sides']):
+            continue
+        domains = [side.get('domain_id') or record.get('book_id') for side in record['sides']]
+        if cross_domain_only and (None in domains or domains[0] == domains[1]):
             continue
         # Positive foreground metrics exclude empty-mask negative pairs.
         masks_have_foreground = []
@@ -283,8 +299,9 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
     typed_totals = torch.zeros(20, dtype=totals.dtype, device=device)
     drop_totals = torch.zeros(3, dtype=totals.dtype, device=device)
     domain_count = len(config.font_domain_names.split(',')) if config.font_adversarial else 0
-    font_totals = torch.zeros(2 + 2 * domain_count, dtype=totals.dtype, device=device)
+    font_totals = torch.zeros(2 + 4 * domain_count, dtype=totals.dtype, device=device)
     mask_totals = torch.zeros(5, dtype=totals.dtype, device=device)
+    cross_mask_totals = torch.zeros_like(mask_totals)
     mask_records = ({r['sample_id']: r for r in loader.dataset.records}
                     if not training and any(len(r['sides']) == 2 and
                                             all(s.get('mask') for s in r['sides'])
@@ -343,6 +360,8 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
             amp_context = (torch.autocast(device_type='cuda', dtype=torch.bfloat16,
                                           enabled=config.use_amp)
                            if device.type == 'cuda' else nullcontext())
+            if config.font_adversarial and any(row is None for row in confidence):
+                raise ValueError('Font supervision requires background confidence for every image line')
             with amp_context:
                 output = model(images, space_confidence=confidence if all(row is not None for row in confidence) else None,
                                window_tensors=windows, font_grl_coefficient=grl)
@@ -368,10 +387,15 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
                 font_totals += torch.cat((font_totals.new_tensor([
                     font_stats['loss_sum'], font_stats['count']]),
                     font_stats['correct'].to(font_totals.dtype),
-                    font_stats['totals'].to(font_totals.dtype)))
+                    font_stats['totals'].to(font_totals.dtype),
+                    font_stats['domain_loss_sums'].to(font_totals.dtype),
+                    font_stats['domain_line_counts'].to(font_totals.dtype)))
             if mask_records:
                 for row in _validation_mask_scores(batch, output, mask_records, config):
                     mask_totals += mask_totals.new_tensor([*row, 1])
+                if config.font_checkpoint_metric == 'cross_font_dice':
+                    for row in _validation_mask_scores(batch, output, mask_records, config, cross_domain_only=True):
+                        cross_mask_totals += cross_mask_totals.new_tensor([*row, 1])
             if not torch.isfinite(loss):
                 raise FloatingPointError('Nonfinite objective; no optimizer step taken')
             if training and not stats['global_evaluated']:
@@ -406,8 +430,10 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
                            negative_loss_type=config.negative_loss_type)
         batch_stats['alignment_loss'] = config.alignment_loss
         if font_stats is not None:
-            batch_stats.update(font_loss_sum=font_stats['loss_sum'],
-                               font_count=font_stats['count'], grl_coefficient=last_grl)
+            present = font_stats['domain_line_counts'] > 0
+            mean_ce = (font_stats['domain_loss_sums'][present] / font_stats['domain_line_counts'][present]).mean() if present.any() else 0.
+            batch_stats.update(font_loss_sum=float(mean_ce),
+                               font_count=int(bool(present.any())), grl_coefficient=last_grl)
         progress.set_postfix(_batch_postfix(batch_stats, optimizer, gradients, device))
         if index == 0 and epoch in (None, 1) and rank == 0 and active_config.negative_dtw_weight and stats['ranking_candidates']:
             mean_target = stats['target_sum'] / stats['ranking_candidates']
@@ -606,14 +632,19 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
     if config.font_adversarial:
         font_loss_sum, font_count = font_totals[:2].tolist()
         per_domain_correct = font_totals[2:2+domain_count]
-        per_domain_total = font_totals[2+domain_count:]
+        per_domain_total = font_totals[2+domain_count:2+2*domain_count]
+        domain_loss_sums = font_totals[2+2*domain_count:2+3*domain_count]
+        domain_lines = font_totals[2+3*domain_count:]
+        present = domain_lines > 0
+        font_ce = float((domain_loss_sums[present] / domain_lines[present]).mean()) if present.any() else None
         recalls = per_domain_correct[per_domain_total > 0] / per_domain_total[per_domain_total > 0]
-        result.update(font_loss=font_loss_sum/font_count if font_count else None,
+        result.update(font_loss=font_ce,
                       font_balanced_accuracy=float(recalls.mean()) if len(recalls) else None,
-                      font_windows=int(font_count), grl_coefficient=last_grl,
+                      font_windows=int(font_count), font_lines=int(domain_lines.sum()),
+                      font_lines_per_domain=domain_lines.tolist(), grl_coefficient=last_grl,
                       font_domains=config.font_domain_names.split(','))
-        if training and total is not None and font_count:
-            result['total'] = result['total_loss'] = total + config.font_loss_weight * font_loss_sum/font_count
+        if training and total is not None and font_ce is not None:
+            result['total'] = result['total_loss'] = total + config.font_loss_weight * font_ce
     else:
         result.update(font_loss=None, font_balanced_accuracy=None, font_windows=0,
                       grl_coefficient=None)
@@ -626,6 +657,9 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
                            'alignment_recall'),
                           (mask_totals[:4] / mask_totals[-1]).tolist()))
     result['alignment_mask_pairs'] = int(mask_totals[-1].item())
+    result['cross_font_mask_pairs'] = int(cross_mask_totals[-1].item())
+    result['cross_font_alignment_dice'] = (float(cross_mask_totals[1] / cross_mask_totals[-1])
+                                          if cross_mask_totals[-1] > 0 else None)
     if training:
         def mean(name):
             values = [item[name] for item in gradient_batches if item[name] is not None]
@@ -1038,8 +1072,9 @@ def main(argv=None, epoch_callback=None):
             book not in {'A', 'B', 'C'} and not re.fullmatch(r'P[0-9]+', book) for book in books)):
         raise ValueError('--books must list distinct books from A,B,C or P-number folders')
     preflight_loaders = None
-    if config.font_adversarial and not (args.resume or args.finetune):
-        preflight_loaders = build_loaders(args.dataset, config, books=books)
+    if config.font_adversarial and not args.resume:
+        splits = source['split_ids'] if args.finetune and not args.finetune_new_split else None
+        preflight_loaders = build_loaders(args.dataset, config, splits, books=books)
         config.font_domain_names = ','.join(_training_domains(preflight_loaders[0].dataset))
     elif config.font_adversarial and args.resume and not config.font_domain_names:
         header = torch.load(args.resume, map_location='cpu', weights_only=False)
@@ -1094,8 +1129,16 @@ def main(argv=None, epoch_callback=None):
                         'dtw_normalization','hard_negative_k','ranking_aux_weight',
                         'wrong_letter_unlikelihood_weight','space_mode','space_skip_penalty_ratio'}
             changed = {key for key in expected if expected[key] != actual[key]}
+            allowed |= {'font_loss_weight', 'font_grl_lambda', 'font_grl_schedule',
+                        'font_blank_confidence', 'font_balance_sampling', 'font_checkpoint_metric'}
+            adding_font_head = config.font_adversarial and not saved_config.font_adversarial
+            if adding_font_head:
+                allowed |= {'font_adversarial', 'font_domain_names', 'font_feature_source',
+                            'font_classifier_hidden_dim'}
             if changed - allowed:
-                raise ValueError(f'Fine-tuning may change losses only, not architecture/data: {sorted(changed-allowed)}')
+                raise ValueError(f'Fine-tuning may change losses only (or add font heads), not alignment architecture/data: {sorted(changed-allowed)}')
+            if adding_font_head:
+                model = add_font_heads_for_finetune(model, config, device)
     else:
         model = build_model(config).to(device)
         text = OrthogonalCharEmbedding(config.embedding_dim,config.text_vocab_size,config.text_embedding_seed).to(device)
@@ -1126,12 +1169,14 @@ def main(argv=None, epoch_callback=None):
                             uniform_nll=uniform_nll, resolved_min=target_min,
                             resolved_max=target_max)
     sampler = (BalancedDomainSampler(train_loader.dataset, config.seed, rank, world)
-               if config.font_adversarial else
+               if config.font_adversarial or config.font_balance_sampling else
                DistributedSampler(train_loader.dataset, seed=config.seed, shuffle=True) if world > 1 else None)
     if sampler is not None:
         train_loader = DataLoader(train_loader.dataset,batch_size=config.batch_size,sampler=sampler,
                                   num_workers=config.num_workers,collate_fn=partial(
-                                      collate_samples, variable_images=config.variable_width_images))
+                                      collate_samples, variable_images=config.variable_width_images),
+                                   worker_init_fn=train_loader.worker_init_fn,
+                                   generator=train_loader.generator)
     if world > 1:
         model = DistributedDataParallel(model,device_ids=[device.index] if device.type=='cuda' else None)
     optimizer = torch.optim.Adam(model.parameters(),lr=config.learning_rate,weight_decay=config.weight_decay)
@@ -1199,8 +1244,16 @@ def main(argv=None, epoch_callback=None):
         if 'error' in result[0]: raise RuntimeError(result[0]['error'])
         val_stats = result[0]['stats']
         previous_best = best
-        improved = val_stats['total'] < best
-        best = min(best,val_stats['total'])
+        if config.font_checkpoint_metric == 'cross_font_dice':
+            if val_stats['cross_font_alignment_dice'] is None:
+                raise ValueError('Cross-font Dice selection requires positive cross-domain validation masks; use alignment_loss for line-only datasets')
+            selection_value = 1. - val_stats['cross_font_alignment_dice']
+            selection_metric = 'validation.one_minus_cross_font_alignment_dice'
+        else:
+            selection_value = val_stats['total']
+            selection_metric = 'validation.total'
+        improved = selection_value < best
+        best = min(best, selection_value)
         rng = dict(python=random.getstate(), numpy=np.random.get_state(), torch=torch.get_rng_state(),
                    cuda=torch.cuda.get_rng_state(device) if device.type == 'cuda' else None,
                    mps=torch.mps.get_rng_state() if device.type == 'mps' else None,
@@ -1214,7 +1267,7 @@ def main(argv=None, epoch_callback=None):
                          model_parameter_count=model_parameter_count)
             history.append(entry)
             history_path.write_text(json.dumps(history,indent=2))
-            kwargs = dict(selection_metric='validation.total',selection_population=val_stats['population'],
+            kwargs = dict(selection_metric=selection_metric,selection_population=val_stats['population'],
                           dataset=str(Path(args.dataset).resolve()),max_batches=args.max_batches,metrics=entry,
                           rng_states=rng_states, run_mode='finetune' if args.finetune else 'resume' if args.resume else 'fresh',
                           source_checkpoint=args.finetune or args.resume,
