@@ -47,6 +47,18 @@ paired GT masks, so these fields remain `n/a` there. The notebook
 identical split IDs; its transcript-colored windows use Soft-DTW occupancy
 and must not be interpreted as manual character labels.
 
+The notebook defaults to the matching local runs
+`arabicdata2_heightnorm_dropdtw_20261129a` (baseline) and
+`font_dann_local_c_20261204` (adversarial). Their saved split IDs are identical;
+choose another pair explicitly when comparing other experiments. Select the
+`AlignProj` Python environment, restart the kernel, and run all cells in order.
+`DEVICE="auto"` selects CUDA when available and CPU otherwise: the per-cell
+Soft-DTW recurrence has substantial overhead on MPS. The optional UMAP charts
+require `umap-learn`; the other diagnostics work without it. Heatmap routes use
+the matcher's accepted `region["pairs"]` logical coordinates. Importing
+`evaluate.py` preserves the notebook's plotting backend; only command-line
+execution selects the noninteractive Agg backend.
+
 For a baseline and adversarial run with the existing variable-width Drop-DTW
 and typed-negative preset, use distinct names:
 

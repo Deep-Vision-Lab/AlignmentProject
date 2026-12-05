@@ -22,6 +22,11 @@ notebooks from disk before restarting their kernels to load the edited cells.
 renders Arabic with `arabic_reshaper` and tests the frozen checkpoint on A, B and C.
 See [the experiment and results](docs/synthetic_real_evaluation.md).
 
+**ArabicData2 adversarial checkpoint evaluation:**
+[run the dedicated notebook](notebooks/arabicdata2_model_evaluation.ipynb) to evaluate
+`Weights/font_dann_local_c_20261204/checkpoint_best.pt` on its full saved test split,
+with the saved variable-width preprocessing, loss metrics, and line examples.
+
 A standalone PyTorch pipeline for weakly supervised Arabic manuscript alignment.
 This refactor lives on `refactor/simple-alignment-core`; historical implementations
 remain available in Git. It starts **new experiments**, not silent migrations of
@@ -47,6 +52,13 @@ Runtime dependencies: Python ≥3.10, PyTorch, matching torchvision, NumPy, Pill
 and Matplotlib; pytest for tests. JAX, W&B and Hugging Face are not needed by the
 new runtime. Historical environment/requirements files also contain dependencies
 for preserved data-building tools; they are not a minimal runtime installation.
+
+For local notebook runs, select the `AlignProj` Python environment and restart
+the kernel before Run All. On macOS with iCloud storage optimization, keep
+`DataSet/ArabicData`, the selected checkpoints, fonts, and review images downloaded
+locally. Cloud-only files can exist on disk while reads block waiting for a
+download; the model and synthetic evaluation notebooks read the folder catalogs
+during session setup, before inference starts.
 
 ## Model and objective
 
