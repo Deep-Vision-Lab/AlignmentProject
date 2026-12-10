@@ -284,7 +284,7 @@ def main():
         scan_lock = (args.output / ('.scan_' + args.group + '.lock')).open('a')
         fcntl.flock(scan_lock.fileno(), fcntl.LOCK_EX)
     args.dataset = ROOT / 'DataSet/ArabicData'
-    args.settings_notebook = ROOT / 'notebooks/model_evaluation.ipynb'
+    args.settings_notebook = ROOT / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb'
     args.notebook = ROOT / 'notebooks/book_pairs_qualitative.ipynb'
     args.settings_report = None
     args.threads = 4

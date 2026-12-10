@@ -571,7 +571,10 @@ def sigreg_loss(embeddings, token_valid=None, *, sketch_dim=1024, num_knots=17,
 
 def compute_loss(output, texts, text_embedding, config, *, negative_texts=None, negative_metadata=None,
                  distributed_statistics=False, sketch_seed=None):
-    vectors, valid = output['fused'], output['token_valid']
+    selected = getattr(config, 'alignment_embedding', 'fused')
+    if selected not in {'fused', 'context', 'character'} or output.get(selected) is None:
+        raise ValueError(f'Alignment representation {selected!r} is unavailable')
+    vectors, valid = output[selected], output['token_valid']
     confidence = output.get('space_confidence')
     typed = config.negative_loss_type == 'hybrid_typed'
     if ((config.wrong_letter_unlikelihood_weight and config.negative_dtw_weight)
@@ -591,6 +594,22 @@ def compute_loss(output, texts, text_embedding, config, *, negative_texts=None, 
         global_evaluated = int(count.item())
         # DDP averages gradients: compensate for differing per-rank valid counts.
         positive_for_gradient = positive * counts['evaluated'] * dist.get_world_size() / count.clamp_min(1)
+    local_positive = vectors[valid].sum() * 0.
+    local_aux_stats = {'evaluated': 0, 'dtw_sum': 0.}
+    local_for_gradient = local_positive
+    if config.local_positive_dtw_weight:
+        local_vectors = output['local']
+        if local_vectors.shape != vectors.shape:
+            raise ValueError('LOCAL and selected alignment vectors must have identical [batch,windows,embedding] dimensions')
+        local_positive, local_aux_stats = positive_dtw_loss(
+            local_vectors, texts, text_embedding, config, valid,
+            background_confidence=confidence)
+        local_for_gradient = local_positive
+        if distributed_statistics and dist.is_available() and dist.is_initialized():
+            global_local = local_vectors.new_tensor(float(local_aux_stats['evaluated']))
+            dist.all_reduce(global_local)
+            local_for_gradient = (local_positive * local_aux_stats['evaluated'] *
+                                  dist.get_world_size() / global_local.clamp_min(1))
     negative = vectors[valid].sum() * 0.
     typed_losses = {name: negative for name in ('strong', 'wrong', 'order')}
     typed_stats = dict(strong_sum=0., strong_count=0, strong_cost_sum=0., strong_cost_min=None,
@@ -628,12 +647,12 @@ def compute_loss(output, texts, text_embedding, config, *, negative_texts=None, 
     global_ranking_candidates = ranking['ranking_candidates']
     typed_for_gradient = dict(typed_losses)
     if typed and distributed_statistics and dist.is_available() and dist.is_initialized():
-        local_counts = vectors.new_tensor([typed_stats['strong_count'], typed_stats['wrong_count'],
+        component_counts = vectors.new_tensor([typed_stats['strong_count'], typed_stats['wrong_count'],
                                            typed_stats['order_count']])
-        global_counts = local_counts.clone()
+        global_counts = component_counts.clone()
         dist.all_reduce(global_counts)
         for index, name in enumerate(('strong', 'wrong', 'order')):
-            typed_for_gradient[name] = (typed_losses[name] * local_counts[index] *
+            typed_for_gradient[name] = (typed_losses[name] * component_counts[index] *
                                         dist.get_world_size() / global_counts[index].clamp_min(1))
         global_ranking_candidates = int(global_counts.sum().item())
     elif typed:
@@ -648,10 +667,11 @@ def compute_loss(output, texts, text_embedding, config, *, negative_texts=None, 
         global_ranking_candidates = int(counts_global[1].item())
     sigreg = vectors[valid].sum() * 0.
     if config.sigreg_weight:
-        sigreg = sigreg_loss(output['fused_pre_l2'], valid, sketch_dim=config.sigreg_sketch_dim,
+        sigreg = sigreg_loss(output['alignment_pre_l2'] if selected in {'context', 'character'} else output['fused_pre_l2'], valid, sketch_dim=config.sigreg_sketch_dim,
                              num_knots=config.sigreg_num_knots, min_samples=config.sigreg_min_samples,
                              distributed_statistics=distributed_statistics, seed=sketch_seed)
     total = (config.positive_dtw_weight * positive_for_gradient
+             + config.local_positive_dtw_weight * local_for_gradient
              + config.negative_dtw_weight * negative_for_gradient
              + config.ranking_aux_weight * ranking_for_gradient
              + config.wrong_letter_unlikelihood_weight * wrong_for_gradient
@@ -660,6 +680,11 @@ def compute_loss(output, texts, text_embedding, config, *, negative_texts=None, 
              + config.order_negative_weight * typed_for_gradient['order']
              + config.sigreg_weight * sigreg)
     stats = dict(total=float(total.detach()), positive_dtw=float(positive.detach()) if counts['evaluated'] else None,
+                 local_positive_dtw=(float(local_positive.detach()) if local_aux_stats['evaluated'] else None),
+                 local_positive_sum=local_aux_stats['dtw_sum'],
+                 local_positive_evaluated=local_aux_stats['evaluated'],
+                 weighted_local_positive=(config.local_positive_dtw_weight * float(local_positive.detach())
+                                          if local_aux_stats['evaluated'] else 0.),
                  positive_cost=float(positive.detach()) if counts['evaluated'] else None,
                  negative_objective=float(negative.detach()) if config.negative_dtw_weight else None,
                  # Deprecated machine-readable alias for old downstream consumers only.

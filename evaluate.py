@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-from contextlib import nullcontext
 from dataclasses import replace
 import json
 import math
@@ -21,7 +20,7 @@ from torch.utils.data import DataLoader
 from dataloader import collate_samples
 from dataset import prepare_image, file_hash
 from dtw import (cosine_similarity_matrix, alphabet_log_probabilities,
-                 letter_evidence_matrix, bidirectional_window_scores)
+                 letter_evidence_matrix, bidirectional_window_scores, _autocast_disabled)
 from text_embedding import ARABIC_LETTERS
 from train import build_loaders, load_checkpoint, validate_one_epoch
 
@@ -269,9 +268,7 @@ def match_features(features_a, features_b, physical_a, physical_b, *, text_encod
         # Disable ambient mixed precision for both normalization and matmul.
         if precomputed_cosine is None:
             device_type = features_a.device.type
-            context = (torch.autocast(device_type=device_type, enabled=False)
-                       if torch.amp.autocast_mode.is_autocast_available(device_type) else nullcontext())
-            with context:
+            with _autocast_disabled(device_type):
                 precomputed_cosine = (normalized[0] @ normalized[1].T).detach().cpu().numpy()
     cosine = (cosine_similarity_matrix(features_a,features_b).detach().cpu().numpy()
               if precomputed_cosine is None else np.asarray(precomputed_cosine))
@@ -821,12 +818,15 @@ def evaluate_loss(checkpoint,dataset,split='test',device='cpu',max_batches=0):
                 split_manifest_sha256=saved['split_manifest_sha256'])
 
 
-def evaluate_pair(checkpoint,paths,output,device='cpu',representation='fused',crop_override=None,
+def evaluate_pair(checkpoint,paths,output,device='cpu',representation=None,crop_override=None,
                   ground_truth=(None,None),selection=None,line_bboxes=(None,None),**settings):
     options = resolved_match_settings(settings)
     needs_letters = options['similarity_mode'] == 'letter_evidence' or options['verify_with_letter_evidence']
     model,_text,config,saved=load_checkpoint(checkpoint,device,load_text=needs_letters)
-    if representation not in {'local','context','fused'}: raise ValueError('Unknown representation')
+    representation = representation or config.alignment_embedding
+    if representation not in ({'local','context'} if config.alignment_embedding == 'context'
+                              else {'local','context','fused'}):
+        raise ValueError(f'Representation {representation!r} was not trained in this checkpoint')
     output=Path(output)
     output.mkdir(parents=True,exist_ok=False)
     features,physical,geometry,originals,validity,full_physical=[],[],[],[],[],[]
@@ -939,7 +939,8 @@ def main(argv=None):
     parser.add_argument('--image-a');parser.add_argument('--image-b')
     parser.add_argument('--record-indices',nargs=2,type=int)
     parser.add_argument('--output')
-    parser.add_argument('--representation',choices=['fused','local','context'],default='fused')
+    parser.add_argument('--representation',choices=['auto','fused','local','context'],default='auto',
+                        help='auto uses the checkpoint-trained final representation')
     parser.add_argument('--crop-override',choices=['none'],help='Explicit full-source preprocessing ablation')
     parser.add_argument('--gt-a');parser.add_argument('--gt-b')
     parser.add_argument('--bbox-a',nargs=4,type=float);parser.add_argument('--bbox-b',nargs=4,type=float)
@@ -1000,7 +1001,8 @@ def main(argv=None):
         paths=[args.image_a,args.image_b]
     settings={k:getattr(args,k) for k in MATCH_DEFAULTS}
     output=args.output or str(Path('Results/simple_alignment')/uuid.uuid4().hex[:12])
-    report=evaluate_pair(args.checkpoint,paths,output,args.device,args.representation,args.crop_override,
+    report=evaluate_pair(args.checkpoint,paths,output,args.device,
+                         None if args.representation == 'auto' else args.representation,args.crop_override,
                          (args.gt_a,args.gt_b),selection,line_bboxes=line_bboxes,**settings)
     print(f'Saved {len(report["regions"])} shared regions to {output}')
     return report

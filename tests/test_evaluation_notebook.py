@@ -20,7 +20,10 @@ from text_embedding import OrthogonalCharEmbedding
 
 
 def notebook_source(first_line):
-    book = json.loads((Path(__file__).parents[1] / 'notebooks/model_evaluation.ipynb').read_text())
+    # Historical recognition-cell regression: the combined notebook was archived
+    # when active evaluation moved to one notebook per training run.
+    book = json.loads((Path(__file__).parents[1] /
+                       'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb').read_text())
     matches = [''.join(cell['source']) for cell in book['cells']
                if cell['cell_type'] == 'code' and ''.join(cell['source']).startswith(first_line)]
     assert len(matches) == 1
@@ -666,7 +669,7 @@ def test_aggregate_discrimination_retrieval_ties_and_render(evaluation_fixture, 
 
 def test_notebook_structure_and_python_cells():
     import ast
-    path = Path(__file__).parents[1] / 'notebooks/model_evaluation.ipynb'
+    path = Path(__file__).parents[1] / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb'
     book = json.loads(path.read_text())
     assert book['nbformat'] == 4
     code = [c for c in book['cells'] if c['cell_type'] == 'code']
@@ -923,7 +926,7 @@ def test_cached_samples_threshold_sweeps_and_independent_slots(evaluation_fixtur
 
 
 def test_sample_count_controls_only_its_own_cells():
-    book = json.loads((Path(__file__).parents[1] / 'notebooks/model_evaluation.ipynb').read_text())
+    book = json.loads((Path(__file__).parents[1] / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb').read_text())
     sample_cells = [''.join(cell['source']) for cell in book['cells']
                     if cell.get('id', '').startswith('align-sample-')]
     assert len(sample_cells) == 10

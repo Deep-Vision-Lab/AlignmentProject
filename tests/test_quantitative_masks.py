@@ -183,7 +183,7 @@ def configure_fixture(root):
 def legacy_fixture_notebook(output):
     """Geometry/tuner fixtures use the legacy decoder; word parity has its own fixtures."""
     import ast
-    source=Path(__file__).parents[1]/'notebooks/model_evaluation.ipynb'
+    source=Path(__file__).parents[1]/'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb'
     book=json.loads(source.read_text());cells=[]
     for cell in book['cells']:
         text=''.join(cell['source'])

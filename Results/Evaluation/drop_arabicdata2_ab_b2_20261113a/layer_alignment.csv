@@ -1,0 +1,13 @@
+representation,depth,sample_id,category,IoU,Dice,precision,recall,verified_negative_false_positive
+cnn,0,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+cnn,0,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,
+layer_1,1,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+layer_1,1,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,
+layer_2,2,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+layer_2,2,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,
+layer_3,3,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+layer_3,3,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,
+layer_4,4,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+layer_4,4,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,
+layer_5,5,constructed:39603bfa30805b8856b8,presumed_non_aligned,,,,,
+layer_5,5,constructed:16600c79862373f3f598,presumed_non_aligned,,,,,

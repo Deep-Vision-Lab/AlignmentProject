@@ -41,6 +41,19 @@ class Config:
     transformer_layers: int = 0  # 0 uses the preset depth.
     transformer_heads: int = 0  # 0 uses the preset head count.
     use_positional_encoding: bool = False
+    attention_mode: str = 'global'
+    attention_radius: int = 4
+    positional_encoding: str = 'legacy'  # old bool setting; none, absolute, relative_bias
+    relative_bias_max_distance: int = 128
+    alignment_embedding: str = 'fused'  # fused, context, or projected character
+    character_projection_dim: int = 96
+    font_projection_dim: int = 32
+    disentangled_font_mode: str = 'disabled'  # disabled, normal, adversarial, both
+    normal_font_weight: float = 0.0
+    adversarial_font_weight: float = 0.0
+    normal_font_level: str = 'line'
+    adversarial_font_level: str = 'window'
+    font_pooling: str = 'mean'
     embedding_dim: int = 128
     local_dropout: float = .10
     transformer_dropout: float = 0.
@@ -112,8 +125,15 @@ class Config:
     font_grl_lambda: float = 1.0
     font_grl_schedule: str = 'dann'  # constant, linear, or DANN sigmoid
     font_feature_source: str = 'local'  # local, context, fused, local_fused
+    font_local_head_weight: float = 1.0
+    font_context_head_weight: float = 1.0
     font_classifier_hidden_dim: int = 128
     font_domain_names: str = ''  # resolved from training split and saved in checkpoint
+    font_blank_confidence: float = .8
+    font_min_ink_pixels: int = 8  # retain small coherent dot-like marks above sensor noise
+    balance_font_domains: bool = False  # same balanced sampler can be used for baseline
+    local_positive_dtw_weight: float = 0.0
+    checkpoint_selection: str = 'validation_loss'  # or cross_font_dice with reviewed masks
 
 
 def validate_objective(config):
@@ -121,10 +141,57 @@ def validate_objective(config):
     if (config.font_loss_weight < 0 or not math.isfinite(config.font_loss_weight)
             or config.font_grl_lambda < 0 or not math.isfinite(config.font_grl_lambda)
             or config.font_grl_schedule not in {'constant', 'linear', 'dann'}
-            or config.font_feature_source not in {'local', 'context', 'fused', 'local_fused'}
-            or config.font_classifier_hidden_dim < 1):
+            or config.font_feature_source not in {'disabled', 'local', 'context', 'both', 'fused', 'local_fused'}
+            or any(not math.isfinite(x) or x < 0 for x in
+                   (config.font_local_head_weight, config.font_context_head_weight))
+            or config.font_classifier_hidden_dim < 1
+            or not 0 <= config.font_blank_confidence <= 1
+            or config.font_min_ink_pixels < 1
+            or not math.isfinite(config.local_positive_dtw_weight)
+            or config.local_positive_dtw_weight < 0
+            or config.checkpoint_selection not in {'validation_loss', 'cross_font_dice'}):
         raise ValueError('Invalid font-adversarial configuration')
+    if (config.attention_mode not in {'global', 'local'} or config.attention_radius < 1
+            or config.relative_bias_max_distance < config.attention_radius
+            or config.positional_encoding not in {'legacy', 'none', 'absolute', 'relative_bias'}
+            or config.positional_encoding != 'legacy' and config.use_positional_encoding
+            or config.alignment_embedding not in {'fused', 'context', 'character'}
+            or (config.fusion_mode == 'none') != (config.alignment_embedding in {'context', 'character'})):
+        raise ValueError('Invalid attention, position or alignment representation configuration')
+    if (config.character_projection_dim < 1 or config.font_projection_dim < 1
+            or config.disentangled_font_mode not in {'disabled', 'normal', 'adversarial', 'both'}
+            or config.normal_font_level not in {'line', 'window'}
+            or config.adversarial_font_level not in {'line', 'window'}
+            or config.font_pooling != 'mean'
+            or any(not math.isfinite(x) or x < 0 for x in
+                   (config.normal_font_weight, config.adversarial_font_weight))):
+        raise ValueError('Invalid disentangled projection or font-head configuration')
+    disentangled = config.alignment_embedding == 'character'
+    if disentangled:
+        if config.font_adversarial or config.local_positive_dtw_weight:
+            raise ValueError('Character projection uses separate font heads and no local DTW auxiliary')
+        if (config.disentangled_font_mode in {'normal', 'both'}) != (config.normal_font_weight > 0):
+            raise ValueError('Normal font-head mode and weight must agree')
+        if (config.disentangled_font_mode in {'adversarial', 'both'}) != (config.adversarial_font_weight > 0):
+            raise ValueError('Adversarial font-head mode and weight must agree')
+        if config.disentangled_font_mode != 'disabled':
+            names = config.font_domain_names.split(',')
+            if len(names) < 2 or any(not n for n in names) or len(set(names)) != len(names):
+                raise ValueError('Disentangled font heads require two distinct training domains')
+    elif (config.disentangled_font_mode != 'disabled' or config.normal_font_weight
+          or config.adversarial_font_weight):
+        raise ValueError('Disentangled font heads require alignment_embedding=character')
     if config.font_adversarial:
+        if config.font_feature_source == 'disabled' or (config.fusion_mode == 'none' and
+                config.font_feature_source in {'fused', 'local_fused'}):
+            raise ValueError('Selected font head is unavailable in the chosen architecture')
+        if (config.font_feature_source in {'local', 'both'} and config.font_local_head_weight == 0
+                and config.font_feature_source == 'local') or (config.font_feature_source in {'context', 'both'}
+                and config.font_context_head_weight == 0 and config.font_feature_source == 'context'):
+            raise ValueError('Enabled font head needs positive weight')
+        if (config.font_feature_source == 'both' and
+                config.font_local_head_weight == config.font_context_head_weight == 0):
+            raise ValueError('At least one font head needs positive weight')
         names = config.font_domain_names.split(',')
         if len(names) < 2 or any(not name for name in names) or len(set(names)) != len(names):
             raise ValueError('Font adversarial training requires at least two unique training domains')

@@ -1,0 +1,5 @@
+component,weighted_loss,visual_gradient_norm,gradient_finite
+positive,1.3013396263122559,0.8590670228004456,True
+strong,1.6253075045824517e-06,1.8154651115764864e-05,True
+wrong,0.00436360714957118,0.033491525799036026,True
+order,0.0,0.0,True

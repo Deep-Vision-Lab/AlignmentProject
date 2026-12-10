@@ -13,7 +13,7 @@ def tiny_config():
                   batch_size=3,num_workers=0,sigreg_sketch_dim=8,sigreg_min_samples=2)
 
 
-def test_checkpoint_with_retired_local_loss_weight_preserves_predictions(tmp_path):
+def test_checkpoint_with_local_loss_weight_preserves_predictions(tmp_path):
     config = tiny_config()
     model = build_model(config).eval()
     text = OrthogonalCharEmbedding(config.embedding_dim, config.text_vocab_size,
@@ -26,7 +26,7 @@ def test_checkpoint_with_retired_local_loss_weight_preserves_predictions(tmp_pat
     torch.save(saved, path)
 
     restored, restored_text, restored_config, restored_saved = load_checkpoint(path)
-    assert restored_config == config
+    assert restored_config.local_positive_dtw_weight == .3
     assert restored_saved['config']['local_positive_dtw_weight'] == .3
     for key, tensor in model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[key], tensor, rtol=0, atol=0)

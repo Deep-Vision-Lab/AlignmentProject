@@ -14,6 +14,11 @@
 #SBATCH --mail-user=ahmedmas@post.bgu.ac.il
 
 set -euo pipefail
+cd "${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is required for local-source training}"
+echo "Training source: $PWD"
+echo "Git branch: $(git branch --show-current)"
+echo "Local changes: $(git status --short | wc -l) files"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 WANDB_MODE=offline
 
 RUN_NAME="${SLURM_JOB_NAME}"
 FUSION_MODE="${FUSION_MODE:-concat}"
@@ -45,12 +50,21 @@ if (( RESTART_COUNT > 0 )); then
         esac
     done
     if (( ! HAS_RESUME )); then
-        if (( HAS_FINETUNE )); then
-            echo "Preempted fine-tuning requires an explicit resume command; refusing to restart from source weights." >&2
-            exit 2
-        fi
         LATEST="Weights/$RUN_NAME/checkpoint_latest.pt"
         if [[ -s "$LATEST" ]]; then
+            if (( HAS_FINETUNE )); then
+                RESTART_ARGS=()
+                SKIP_NEXT=0
+                for ARG in "${TRAIN_ARGS[@]}"; do
+                    if (( SKIP_NEXT )); then SKIP_NEXT=0; continue; fi
+                    case "$ARG" in
+                        --finetune|--finetune-new-split) if [[ "$ARG" == --finetune ]]; then SKIP_NEXT=1; fi ;;
+                        --finetune=*) ;;
+                        *) RESTART_ARGS+=("$ARG") ;;
+                    esac
+                done
+                TRAIN_ARGS=("${RESTART_ARGS[@]}")
+            fi
             TRAIN_ARGS+=(--resume "$LATEST")
             echo "SLURM restart: resuming $LATEST"
         else

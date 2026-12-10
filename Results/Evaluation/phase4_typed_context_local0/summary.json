@@ -1,0 +1,34 @@
+{
+  "run": "phase4_typed_context_local0",
+  "checkpoint": "/home/ahmedmas/BGU-Lab/AlignmentProject/Weights/phase4_typed_context_local0/checkpoint_best.pt",
+  "split": "val",
+  "final_representation": "context",
+  "annotated_positive_pairs": 0,
+  "verified_negative_pairs": 0,
+  "letter_label_provenance": "DTW pseudo-label unless separately reviewed",
+  "mask_provenance_counts": {
+    "built from verified exported subword-box LCS (derived): 4 matched units in 4 run(s) | built from verified exported subword-box LCS (derived): 4 matched units in 4 run(s)": 3,
+    "built from verified exported subword-box LCS (derived): 5 matched units in 5 run(s) | built from verified exported subword-box LCS (derived): 5 matched units in 5 run(s)": 2,
+    "built from verified exported subword-box LCS (derived): 3 matched units in 3 run(s) | built from verified exported subword-box LCS (derived): 3 matched units in 3 run(s)": 2,
+    "built from verified exported subword-box LCS (derived): 2 matched units in 2 run(s) | built from verified exported subword-box LCS (derived): 2 matched units in 2 run(s)": 1,
+    "built from verified exported subword-box LCS (derived): 8 matched units in 7 run(s) | built from verified exported subword-box LCS (derived): 8 matched units in 7 run(s)": 1,
+    "built from verified exported subword-box LCS (derived): 3 matched units in 2 run(s) | built from verified exported subword-box LCS (derived): 3 matched units in 2 run(s)": 1
+  },
+  "positive_IoU": null,
+  "positive_Dice": null,
+  "verified_negative_FPR": null,
+  "negatives_cost_greater_fraction": 1.0,
+  "order_negative_cost_gap_mean": 0.2734266757965088,
+  "order_full_margin_fraction": 0.8,
+  "final_layer_effective_rank": 26.212905883789062,
+  "final_layer_variance": 0.005235941149294376,
+  "cross_font_pseudo_letter_gap": 0.2821191699870168,
+  "independent_font_probe_balanced_accuracy": 1.0,
+  "measured_diagnosis": [
+    "Cross-font DTW pseudo-letter cosine gap: 0.282",
+    "Final-layer effective rank: 26.21; compare CNN and intermediate layers above",
+    "Independent line/page held-out font probe: 100.0% balanced accuracy",
+    "Order negatives meeting full margin: 80.0%",
+    "Matcher suppression cannot be selected without reviewed validation masks"
+  ]
+}

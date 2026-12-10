@@ -38,7 +38,7 @@ def test_presets_require_the_exact_checkpoint_and_only_change_confidence(tmp_pat
 
 
 def test_notebook_session_routes_actual_predictions_and_cache_keys_by_book_pair():
-    path = Path(__file__).resolve().parents[1] / 'notebooks/model_evaluation.ipynb'
+    path = Path(__file__).resolve().parents[1] / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb'
     notebook = json.loads(path.read_text())
     definitions = [node for cell in notebook['cells'] if cell['cell_type']=='code'
         for node in ast.parse(''.join(cell['source'])).body

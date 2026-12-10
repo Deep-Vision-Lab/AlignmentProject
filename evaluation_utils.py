@@ -9,6 +9,7 @@ from dataclasses import asdict, replace
 import csv
 import hashlib
 import importlib
+import io
 import json
 import math
 from pathlib import Path
@@ -20,6 +21,7 @@ import uuid
 import numpy as np
 from PIL import Image
 import torch
+from torch.nn import functional as F
 from tqdm.auto import tqdm
 
 # Older notebook setup cells clear dataset but leave text_embedding cached.
@@ -36,10 +38,54 @@ from alignment_overlays import aligned_window_overlays
 from train import build_loaders, load_checkpoint
 
 
+def load_evaluation_checkpoint(path, device):
+    """Strictly reconstruct one retired context-only checkpoint for inference.
+
+    The old `fusion_mode=context` stored no fusion parameters and returned the
+    Transformer context directly. The current equivalent is `fusion_mode=none`
+    with `alignment_embedding=context`. This mapping is confined to evaluation;
+    the saved file and its original configuration remain untouched.
+    """
+    header = torch.load(path, map_location='cpu', weights_only=False)
+    old = header.get('config', {})
+    if old.get('fusion_mode') != 'context':
+        return load_checkpoint(path, device, load_text=False)
+    if old.get('alignment_embedding') not in (None, 'context') or any(
+            name.startswith(('fusion.', 'fusion_norm.')) for name in header['model']):
+        raise ValueError('Legacy context checkpoint has incompatible fusion state')
+    mapped = dict(old, fusion_mode='none', alignment_embedding='context')
+    minimal = {key: header[key] for key in (
+        'format_version', 'architecture_family', 'model', 'text_embedding',
+        'split_ids', 'split_manifest_sha256', 'initialization')}
+    minimal['config'] = mapped
+    stream = io.BytesIO()
+    torch.save(minimal, stream)
+    stream.seek(0)
+    model, _, config, _ = load_checkpoint(stream, device, load_text=False)
+    header['evaluation_compatibility'] = {
+        'source_fusion_mode': old['fusion_mode'],
+        'resolved_fusion_mode': 'none',
+        'resolved_alignment_embedding': 'context',
+        'reason': 'Strict state load confirms the original context-only graph has no fusion parameters',
+    }
+    return model, None, config, header
+
+
 POSITIVE_LABELS = {'high_match', 'medium_match', 'low_match'}
 NEGATIVE_LABELS = {'no_shared_content'}
 REPRESENTATIONS = ('local', 'context', 'fused')
 DEFAULT_MATCH_SETTINGS = dict(MATCH_DEFAULTS)
+
+
+def available_representations(config):
+    selected = getattr(config, 'alignment_embedding', 'fused')
+    return ('local', 'context', 'character') if selected == 'character' else (
+        ('local', 'context') if selected == 'context' else REPRESENTATIONS)
+
+
+def layer_representations(session):
+    """Diagnostic post-block outputs; these are never training-loss inputs."""
+    return ('cnn',) + tuple(f'layer_{i}' for i in range(1, len(session.model.transformer.layers) + 1))
 
 
 def _side_key(side):
@@ -170,15 +216,15 @@ class EvaluationSession:
                  annotation_manifest=None, pair_source='auto', crop_override=None):
         if crop_override not in (None, 'auto', 'xml', 'none', 'content'):
             raise ValueError('crop_override must be auto, xml, none, content or None')
-        if pair_source not in ('auto', 'dataset', 'folders'):
-            raise ValueError('pair_source must be auto, dataset or folders')
+        if pair_source not in ('auto', 'dataset', 'folders', 'lines'):
+            raise ValueError('pair_source must be auto, dataset, folders or lines')
         if split not in ('train', 'val', 'test'):
             raise ValueError('split must be train, val, or test')
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         self.dataset_path = Path(dataset).expanduser().resolve()
         self.device = torch.device('cpu' if str(device).startswith('cuda') and not torch.cuda.is_available()
                                    else ('cuda' if torch.cuda.is_available() else 'cpu') if device == 'auto' else device)
-        self.model, self._text_encoder, self.config, self.saved = load_checkpoint(self.checkpoint, self.device, load_text=False)
+        self.model, self._text_encoder, self.config, self.saved = load_evaluation_checkpoint(self.checkpoint, self.device)
         self.crop_override = crop_override
         if crop_override is not None:
             self.config = replace(self.config, crop=crop_override)
@@ -205,7 +251,9 @@ class EvaluationSession:
                 self.allowed[_side_key(side)]['pair_ids'].update(record.get('source_pairs', []))
         # Pair view is a catalog only. Its generated groups/splits are NEVER used.
         self.pairs, self.excluded_pairs, self.unknown_labels = [], 0, {}
-        self.pair_source = ('folders' if self.view.source_layout == 'book_lines' else 'dataset') if pair_source == 'auto' else pair_source
+        self.pair_source = (('folders' if self.view.source_layout == 'book_lines' else
+                             'lines' if self.view.source_layout in {'book_named', 'book_flat'} else 'dataset')
+                            if pair_source == 'auto' else pair_source)
         self.line_aliases, self.folder_summary = {}, {}
         if self.pair_source == 'folders':
             if self.view.source_layout != 'book_lines':
@@ -214,6 +262,13 @@ class EvaluationSession:
                 self.dataset_path, self.view.records, negative_count if construct_negatives else 0, seed)
             self.excluded_pairs = self.folder_summary['excluded_aligned_pairs']
             catalog_records = []
+        elif self.pair_source == 'lines':
+            if self.view.source_layout not in {'book_named', 'book_flat'}:
+                raise ValueError('Line-only pair catalog requires a named/flat book dataset')
+            catalog_records = []
+            if construct_negatives and split in {'val', 'test'}:
+                n = negative_count if negative_count is not None else len(self.allowed)
+                self.pairs.extend(_constructed_negatives([], list(self.allowed.values()), n, seed))
         else:
             catalog = AlignmentDataset(self.dataset_path, self.view.dataset_type, paired=True,
                                        image_size=self.view.image_size, grayscale=self.config.grayscale,
@@ -313,6 +368,27 @@ class EvaluationSession:
                 if reviewed is not None:
                     pair['target'] = int(reviewed=='aligned')
                     pair['label'] = 'manually_verified_'+reviewed
+                    pair['constructed_negative'] = False
+        # Independent line datasets have no pair catalog. A reviewed manifest
+        # can supply pairs, but only if both exact source images belong to the
+        # checkpoint's saved split. GT remains separate from image inference.
+        if self.pair_source == 'lines':
+            indexed = {str(Path(r['side']['image']).resolve()): r for r in self.allowed.values()}
+            existing = {tuple(str(Path(s['image']).resolve()) for s in p['sides']) for p in self.pairs}
+            for key, (annotations, provenance, reviewed) in by_images.items():
+                if key in existing or not all(path in indexed for path in key):
+                    continue
+                if reviewed is None:
+                    continue
+                rows = [indexed[path] for path in key]
+                if key[0] == key[1]:
+                    continue
+                identity = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:20]
+                self.pairs.append(dict(sample_id='reviewed:' + identity,
+                    sides=[r['side'] for r in rows], target=int(reviewed == 'aligned'),
+                    label='manually_verified_' + reviewed, constructed_negative=False,
+                    manually_verified=True, group_ids=[r['group_id'] for r in rows],
+                    annotations=annotations, annotation_provenance=provenance, anchor_id=''))
 
     def summary(self):
         c, saved = self.config, self.saved
@@ -320,6 +396,9 @@ class EvaluationSession:
                           Best_validation_loss=saved['best_val'], Architecture=saved['architecture_family'],
                           CNN=c.cnn_type, Transformer=c.transformer_type, Embedding_dimension=c.embedding_dim,
                           Transformer_layers=len(self.model.transformer.layers), Heads=self.model.transformer.heads,
+                          Attention_mode=c.attention_mode, Attention_radius=c.attention_radius,
+                          Positional_encoding=c.positional_encoding,
+                          Alignment_embedding=c.alignment_embedding, Fusion_mode=c.fusion_mode,
                           Window_width=c.window_width, Window_stride=c.window_stride,
                           Image_size='original cropped size' if c.original_image_size else f'{c.image_height}x{c.image_width}',
                           RTL=c.rtl,
@@ -356,12 +435,12 @@ class EvaluationSession:
             print('Line/XML crop boxes are NOT alignment ground truth. Pair labels are manifest labels, not character accuracy.')
         return dict(checkpoint=checkpoint, dataset=data)
 
-    def get_line_features(self, side):
+    def get_line_features(self, side, diagnostics=False):
         canonical = self.line_aliases.get(_side_key(side), _side_key(side))
         if canonical not in self.allowed:
             raise ValueError(f'Line outside saved {self.split} membership: {side["image"]}')
         key = _image_key(self.allowed[canonical]['side'])
-        if key not in self.feature_cache:
+        if key not in self.feature_cache or diagnostics and 'attention_layers' not in self.feature_cache[key]:
             c = self.config
             _, tensor, geometry = prepare_image(side['image'], (c.image_height, c.image_width),
                                                 c.grayscale, c.crop, bbox=side.get('bbox'),
@@ -373,26 +452,46 @@ class EvaluationSession:
                                                 foreground_threshold=c.space_foreground_threshold)
             with torch.no_grad():
                 output = self.model([tensor.to(self.device)] if c.variable_length_windows else tensor[None].to(self.device),
-                                    space_confidence=[geometry['space_confidence']] if c.variable_length_windows else None)
+                                    space_confidence=[geometry['space_confidence']] if c.variable_length_windows else None,
+                                    return_attention=diagnostics, return_layer_features=diagnostics)
             valid = output['token_valid'][0]
-            features = {name: output[name][0][valid].detach().float().cpu() for name in REPRESENTATIONS}
+            features = {name: output[name][0][valid].detach().float().cpu()
+                        for name in available_representations(c)}
             if any(not torch.isfinite(v).all() for v in features.values()):
                 raise ValueError(f'NaN/Inf features: {side["image"]}')
-            self.feature_cache[key] = dict(features=features, geometry=geometry,
-                token_valid=valid.cpu().numpy(), full_physical=output['physical_window_indices'][0].cpu().numpy(),
-                physical=output['physical_window_indices'][0][valid].cpu().numpy(),
-                window_starts=output['window_starts'][0][valid].cpu().numpy(),
-                space_confidence=output['space_confidence'][0][valid].cpu().numpy(),
-                logical=torch.arange(len(valid), device=valid.device)[valid].cpu().numpy())
+            if key not in self.feature_cache:
+                self.feature_cache[key] = dict(features=features, geometry=geometry,
+                    token_valid=valid.cpu().numpy(), full_physical=output['physical_window_indices'][0].cpu().numpy(),
+                    physical=output['physical_window_indices'][0][valid].cpu().numpy(),
+                    window_starts=output['window_starts'][0][valid].cpu().numpy(),
+                    space_confidence=output['space_confidence'][0][valid].cpu().numpy(),
+                    logical=torch.arange(len(valid), device=valid.device)[valid].cpu().numpy())
+            if diagnostics:
+                entry = self.feature_cache[key]
+                if not np.array_equal(entry['token_valid'], valid.cpu().numpy()):
+                    raise ValueError('Diagnostic inference changed valid window identity')
+                for name, value in features.items():
+                    torch.testing.assert_close(value, entry['features'][name], atol=1e-5, rtol=1e-5)
+                raw = {name: value[0][valid].float().cpu() for name, value in output['layer_features'].items()}
+                if output.get('font') is not None:
+                    raw['font_projection'] = output['font'][0][valid].detach().float().cpu()
+                    raw['character_projection'] = output['character'][0][valid].detach().float().cpu()
+                entry['raw_layer_features'] = raw
+                entry['features'].update({name: F.normalize(value, dim=-1) for name, value in raw.items()})
+                entry['attention_layers'] = [row['attention'][0][:, valid][:, :, valid].float().cpu()
+                                             for row in output['attention_diagnostics']]
         return self.feature_cache[key]
 
-    def predict_pair(self, pair, representation='fused'):
-        if representation not in REPRESENTATIONS:
+    def predict_pair(self, pair, representation=None):
+        representation = representation or self.config.alignment_embedding
+        if representation not in available_representations(self.config) + layer_representations(self):
             raise ValueError(f'Unknown representation: {representation}')
-        lines = [self.get_line_features(s) for s in pair['sides']]
+        diagnostics = representation in layer_representations(self)
+        lines = [self.get_line_features(s, diagnostics=diagnostics) for s in pair['sides']]
         return predict_cached_pair(self, pair, lines, representation)
 
-    def evaluate_pair(self, pair, representation='fused'):
+    def evaluate_pair(self, pair, representation=None):
+        representation = representation or self.config.alignment_embedding
         result = self.predict_pair(pair, representation)
         # Ground truth is read ONLY AFTER predictions and masks have been fixed.
         gt,provenance=load_pair_ground_truth(pair,result['lines'])
@@ -400,13 +499,15 @@ class EvaluationSession:
         result['metrics']['ground_truth_provenance']=provenance
         return result
 
-    def matching_cache_key(self, pair, representation='fused'):
+    def matching_cache_key(self, pair, representation=None):
+        representation = representation or self.config.alignment_embedding
         return (pair['sample_id'], representation, MATCH_VERSION, self.checkpoint_sha256,
                 json.dumps(resolved_match_settings(self.settings), sort_keys=True),
                 json.dumps(getattr(self._text_encoder, 'letter_evidence_prior',
                                    self.saved.get('letter_evidence_prior')), sort_keys=True))
 
-    def metrics(self, pair, representation='fused'):
+    def metrics(self, pair, representation=None):
+        representation = representation or self.config.alignment_embedding
         key = self.matching_cache_key(pair, representation)
         if key not in self.metric_cache:
             self.metric_cache[key] = self.evaluate_pair(pair, representation)['metrics']
@@ -415,19 +516,26 @@ class EvaluationSession:
 
 def load_inference_text_encoder(saved, config, device):
     from text_embedding import OrthogonalCharEmbedding
-    text = OrthogonalCharEmbedding(config.embedding_dim, config.text_vocab_size,
+    text_dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
+    text = OrthogonalCharEmbedding(text_dim, config.text_vocab_size,
                                    config.text_embedding_seed).to(device)
     text.load_state_dict(saved['text_embedding'], strict=True)
     text.letter_evidence_prior = saved.get('letter_evidence_prior')
     return text.eval()
 
 
-def predict_cached_pair(session, pair, lines, representation='fused', *, settings=None, cosine=None):
+def predict_cached_pair(session, pair, lines, representation=None, *, settings=None, cosine=None):
     """One prediction flow for session and cached notebook samples; GT-free.
 
     ``lines`` contains only model features, valid physical identities and image
     geometry. Cosine can be reused without modifying it for plots or tuning.
     """
+    representation = representation or getattr(session.config, 'alignment_embedding', 'fused')
+    if (representation not in available_representations(session.config)
+            and representation not in layer_representations(session)):
+        raise ValueError(f'Representation {representation!r} was not trained in this checkpoint')
+    if any(representation not in line['features'] for line in lines):
+        raise ValueError('Diagnostic representation requires get_line_features(..., diagnostics=True)')
     options = resolved_match_settings(session.settings if settings is None else settings)
     needs_letters = options['similarity_mode'] == 'letter_evidence' or options['verify_with_letter_evidence']
     boundaries=None;pixels=None
@@ -901,7 +1009,7 @@ def indexing_sanity(result, config):
         else:
             expected = np.arange(len(full))[::-1] if config.rtl else np.arange(len(full))
             assert np.array_equal(full[valid], expected[valid]), 'RTL/physical identity mismatch'
-        for representation in REPRESENTATIONS:
+        for representation in available_representations(config):
             assert line['features'][representation].shape[0] == valid.sum()
         geometry = line['geometry']
         assert result['masks'][side].shape == tuple(reversed(geometry['source_size']))
@@ -1325,7 +1433,8 @@ def compute_pair_metrics(result, config, *, preloaded_ground_truth=None):
     return metrics, ground_truth
 
 
-def evaluate_population(session, representation='fused', max_pairs=0):
+def evaluate_population(session, representation=None, max_pairs=0):
+    representation = representation or session.config.alignment_embedding
     if max_pairs < 0:
         raise ValueError('max_pairs must be >= 0')
     unique = list({p['sample_id']: p for p in session.pairs}.values())
@@ -1372,7 +1481,8 @@ def discrimination_metrics(rows, include_constructed=False, decision_threshold=N
     return result
 
 
-def retrieval_metrics(session, representation='fused', negatives=20, max_queries=0):
+def retrieval_metrics(session, representation=None, negatives=20, max_queries=0):
+    representation = representation or session.config.alignment_embedding
     """Multiple relevant B lines; distractors require known negatives or other groups.
 
     Stable ties use pessimistic rank: every tied irrelevant candidate precedes the
@@ -1440,7 +1550,7 @@ def feature_diagnostics(session, max_lines=100, max_windows=1024):
     lines = sorted(session.allowed.values(), key=lambda r: _side_key(r['side']))
     selected = random.Random(session.seed).sample(lines, min(max_lines, len(lines)))
     report = {}
-    for name in REPRESENTATIONS:
+    for name in available_representations(session.config):
         values = [session.get_line_features(r['side'])['features'][name] for r in selected]
         if not values:
             report[name] = dict(status='unavailable', reason='empty split')
@@ -1765,8 +1875,9 @@ def plot_representation_comparison(session, pair, *, results=None, show_masks=Fa
     With show_masks, each column also shows A/B masks and source overlays.
     """
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(5 if show_masks else 1, 3,
-        figsize=(20, 11) if show_masks else (19, 5), squeeze=False,
+    names = available_representations(session.config)
+    fig, axes = plt.subplots(5 if show_masks else 1, len(names),
+        figsize=(7*len(names), 11) if show_masks else (6.5*len(names), 5), squeeze=False,
         gridspec_kw={'height_ratios': [4, 1, 1, 1, 1]} if show_masks else {},
         constrained_layout=True)
     originals = []
@@ -1775,7 +1886,7 @@ def plot_representation_comparison(session, pair, *, results=None, show_masks=Fa
             with Image.open(side['image']) as image:
                 originals.append(image.convert('RGB'))
     scores = {}
-    for column, name in enumerate(REPRESENTATIONS):
+    for column, name in enumerate(names):
         ax = axes[0, column]
         result = session.predict_pair(pair, name) if results is None else results[name]
         if result['pair']['sample_id'] != pair['sample_id'] or result['representation'] != name:
@@ -1804,7 +1915,7 @@ def plot_representation_comparison(session, pair, *, results=None, show_masks=Fa
                         set_line_window_axis(image_ax, result['lines'][side], session.config.window_width,
                                              session.config.window_stride, side=label, rtl=session.config.rtl)
     fig.colorbar(heat, ax=list(axes[0]), label='Raw cosine')
-    fig.suptitle(f'{pair["sample_id"]} — same pair: LOCAL / CONTEXT / FUSED')
+    fig.suptitle(f'{pair["sample_id"]} — same pair: ' + ' / '.join(name.upper() for name in names))
     return fig, scores
 
 
@@ -1834,7 +1945,7 @@ def text_dtw_diagnostic(session, side):
     if not letters:
         return dict(status='unavailable', reason='empty cleaned transcript')
     c = session.config
-    visual = line['features']['fused'].to(session.device)
+    visual = line['features'][c.alignment_embedding].to(session.device)
     inventory = list(dict.fromkeys(ARABIC_LETTERS + ''.join(letters)))
     with torch.no_grad():
         chars = session.text_encoder.encode(''.join(letters))

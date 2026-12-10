@@ -1,0 +1,11 @@
+sample_id,pair_score,crop_boxes
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_001.png,87.50740621685982,"[(0, 0, 970, 209), (416, 0, 1386, 209)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_002.png,83.30728715658188,"[(0, 0, 970, 259), (416, 0, 1386, 259)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_004.png,91.30559161901475,"[(0, 0, 970, 235), (416, 0, 1386, 235)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_006.png,87.13208367824555,"[(0, 0, 970, 180), (416, 0, 1386, 180)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_007.png,101.26174526810647,"[(0, 0, 970, 174), (416, 0, 1386, 174)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_008.png,92.37668070197105,"[(0, 0, 970, 139), (416, 0, 1386, 139)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_009.png,82.33119482398034,"[(0, 0, 970, 255), (416, 0, 1386, 255)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_010.png,98.17321303486824,"[(0, 0, 970, 211), (416, 0, 1386, 211)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_011.png,83.94054437875748,"[(0, 0, 970, 235), (416, 0, 1386, 235)]"
+crop-control:/home/ahmedmas/BGU-Lab/AlignmentProject/DataSet/ArabicData/BookA/images/3158466___021-2__line_012.png,104.49820828437805,"[(0, 0, 970, 225), (416, 0, 1386, 225)]"

@@ -1,4 +1,4 @@
-"""Line -> explicit windows -> CNN -> Transformer -> selectable fusion -> unit vectors."""
+"""Line -> windows -> CNN -> Transformer -> context or fused unit vectors."""
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -6,7 +6,7 @@ from torch.nn import functional as F
 from cnn_encoder import CNNEncoder
 from transformer_encoder import TransformerEncoder
 from window_geometry import window_starts
-from font_adversarial import reverse_gradient
+from font_adversarial import reverse_gradient, eligible_font_windows
 
 
 def extract_windows(images, window_width=32, stride=16):
@@ -17,13 +17,15 @@ def extract_windows(images, window_width=32, stride=16):
 
 
 def validate_fusion_config(fusion_mode='concat', use_gated_fusion=0):
-    if fusion_mode not in ('concat', 'sum'):
-        raise ValueError('fusion_mode must be concat or sum')
+    if fusion_mode not in ('concat', 'sum', 'none'):
+        raise ValueError('fusion_mode must be concat, sum or none')
     if use_gated_fusion not in (0, 1, False, True):
         raise ValueError('use_gated_fusion must be 0 or 1')
     gated = bool(use_gated_fusion)
     if fusion_mode == 'concat' and gated:
         raise ValueError('Invalid fusion configuration: concat + gate ON is unsupported')
+    if fusion_mode == 'none' and gated:
+        raise ValueError('Context-only fusion_mode=none cannot use an external gate')
     return fusion_mode, gated
 
 
@@ -75,22 +77,61 @@ class AlignmentModel(nn.Module):
                  fusion_mode='concat', use_gated_fusion=0, transformer_layers=0,
                  transformer_heads=0, cnn_layers=3, variable_length_windows=False,
                  font_adversarial=False, font_domain_count=0, font_feature_source='local',
-                 font_classifier_hidden_dim=128):
+                 font_classifier_hidden_dim=128, attention_mode='global', attention_radius=4,
+                 positional_encoding='legacy', relative_bias_max_distance=128,
+                 alignment_embedding='fused', character_projection_dim=96,
+                 font_projection_dim=32, disentangled_font_mode='disabled',
+                 normal_font_level='line', adversarial_font_level='window',
+                 font_blank_confidence=.8, font_min_ink_pixels=8,
+                 font_pooling='mean'):
         super().__init__()
         self.window_width, self.stride, self.rtl = window_width, stride, rtl
         self.variable_length_windows = variable_length_windows
         self.fusion_mode, self.use_gated_fusion = validate_fusion_config(fusion_mode, use_gated_fusion)
+        if alignment_embedding not in {'fused', 'context', 'character'} or (fusion_mode == 'none') != (alignment_embedding in {'context', 'character'}):
+            raise ValueError('fusion_mode=none requires context or character alignment; fused alignment requires fusion')
+        self.alignment_embedding = alignment_embedding
+        self.disentangled_font_mode = disentangled_font_mode
+        self.normal_font_level, self.adversarial_font_level = normal_font_level, adversarial_font_level
+        self.font_mask_config = type('FontMaskConfig', (), dict(font_blank_confidence=font_blank_confidence,
+                                                               font_min_ink_pixels=font_min_ink_pixels))()
+        if font_pooling != 'mean':
+            raise ValueError('Only masked mean font pooling is supported')
         self.cnn = CNNEncoder(cnn_type, embedding_dim, pretrained_cnn, input_channels,
                               local_dropout, num_layers=cnn_layers)
         self.transformer = TransformerEncoder(transformer_type, embedding_dim,
                                                use_positional_encoding, transformer_dropout,
-                                               transformer_layers, transformer_heads)
-        self.fusion = SelectableFusion(embedding_dim, self.transformer.dim, embedding_dim,
+                                               transformer_layers, transformer_heads,
+                                               attention_mode, attention_radius, positional_encoding,
+                                               relative_bias_max_distance)
+        self.fusion = (SelectableFusion(embedding_dim, self.transformer.dim, embedding_dim,
                                        self.fusion_mode, self.use_gated_fusion)
-        self.fusion_norm = nn.LayerNorm(embedding_dim)
+                       if fusion_mode != 'none' else None)
+        self.fusion_norm = nn.LayerNorm(embedding_dim) if fusion_mode != 'none' else None
+        self.character_projection = (nn.Linear(self.transformer.dim, character_projection_dim)
+                                     if alignment_embedding == 'character' else None)
+        self.font_projection = (nn.Linear(self.transformer.dim, font_projection_dim)
+                                if alignment_embedding == 'character' else None)
+        if self.font_projection is not None and disentangled_font_mode not in {'normal', 'both'}:
+            self.font_projection.requires_grad_(False)  # No normal-font objective reaches this head.
+        if disentangled_font_mode != 'disabled' and (alignment_embedding != 'character' or font_domain_count < 2):
+            raise ValueError('Disentangled font heads require character alignment and two domains')
+        self.normal_font_classifier = (nn.Sequential(
+            nn.Linear(font_projection_dim, font_classifier_hidden_dim), nn.ReLU(),
+            nn.Linear(font_classifier_hidden_dim, font_domain_count))
+            if disentangled_font_mode in {'normal', 'both'} else None)
+        self.adversarial_font_classifier = (nn.Sequential(
+            nn.Linear(character_projection_dim, font_classifier_hidden_dim), nn.ReLU(),
+            nn.Linear(font_classifier_hidden_dim, font_domain_count))
+            if disentangled_font_mode in {'adversarial', 'both'} else None)
         self.font_classifiers = nn.ModuleDict()
         if font_adversarial:
-            sources = ('local', 'fused') if font_feature_source == 'local_fused' else (font_feature_source,)
+            if font_domain_count < 2 or font_feature_source == 'disabled' or (
+                    fusion_mode == 'none' and font_feature_source in {'fused', 'local_fused'}):
+                raise ValueError('Font classifier needs two domains and an available feature source')
+            sources = (('local', 'fused') if font_feature_source == 'local_fused' else
+                       ('local', 'context') if font_feature_source == 'both' else
+                       (font_feature_source,))
             for source in sources:
                 dim = self.transformer.dim if source == 'context' else embedding_dim
                 self.font_classifiers[source] = nn.Sequential(
@@ -98,7 +139,8 @@ class AlignmentModel(nn.Module):
                     nn.Linear(font_classifier_hidden_dim, font_domain_count))
 
     def forward(self, images, token_valid=None, valid_widths=None, space_confidence=None,
-                window_tensors=None, font_grl_coefficient=None):
+                window_tensors=None, font_grl_coefficient=None, return_attention=False,
+                return_layer_features=False, font_ink_pixels=None):
         if isinstance(images, (list, tuple)):
             if not self.variable_length_windows:
                 raise ValueError('Ragged image batches require variable_length_windows')
@@ -145,7 +187,8 @@ class AlignmentModel(nn.Module):
                     raise ValueError('Space-confidence length must match real window count')
                 confidence = torch.nn.utils.rnn.pad_sequence(
                     [row.flip(0) if self.rtl else row for row in rows], batch_first=True)
-            return self._finish(local, valid, physical, starts_tensor, confidence, font_grl_coefficient)
+            return self._finish(local, valid, physical, starts_tensor, confidence,
+                                font_grl_coefficient, return_attention, return_layer_features, font_ink_pixels)
         windows = extract_windows(images, self.window_width, self.stride)
         b, t, c, h, w = windows.shape
         # One projection/dropout draw; the SAME local tensor feeds both branches.
@@ -178,19 +221,62 @@ class AlignmentModel(nn.Module):
             raise ValueError('Space-confidence shape must match token validity')
         if self.rtl and space_confidence is not None:
             confidence = confidence.flip(1)
-        return self._finish(local, valid, physical, starts_tensor, confidence, font_grl_coefficient)
+        return self._finish(local, valid, physical, starts_tensor, confidence,
+                            font_grl_coefficient, return_attention, return_layer_features, font_ink_pixels)
 
-    def _finish(self, local, valid, physical, starts_tensor, confidence, font_grl_coefficient=None):
-        context = self.transformer(local, valid)
-        fused, gate = self.fusion(local, context)
-        pre_l2 = self.fusion_norm(fused)
-        fused = F.normalize(pre_l2.float(), dim=-1)
+    def _finish(self, local, valid, physical, starts_tensor, confidence,
+                font_grl_coefficient=None, return_attention=False, return_layer_features=False,
+                font_ink_pixels=None):
+        encoded = self.transformer(local, valid, return_diagnostics=return_attention,
+                                   return_layer_features=return_layer_features)
+        if return_layer_features:
+            context_pre_l2, attention_diagnostics, intermediate = encoded
+            layer_features = dict(cnn=local.detach(), **{
+                f'layer_{index}': value for index, value in enumerate(intermediate, 1)})
+        else:
+            context_pre_l2, attention_diagnostics = encoded if return_attention else (encoded, None)
+            layer_features = None
+        context = (F.normalize(context_pre_l2.float(), dim=-1)
+                   if self.alignment_embedding in {'context', 'character'} else context_pre_l2)
+        character_pre_l2 = (self.character_projection(context_pre_l2)
+                            if self.character_projection is not None else None)
+        character = F.normalize(character_pre_l2.float(), dim=-1) if character_pre_l2 is not None else None
+        font = self.font_projection(context_pre_l2) if self.font_projection is not None else None
+        if self.fusion is None:
+            fused = pre_l2 = gate = None
+            alignment, alignment_pre_l2 = ((character, character_pre_l2)
+                                           if character is not None else (context, context_pre_l2))
+        else:
+            combined, gate = self.fusion(local, context)
+            pre_l2 = self.fusion_norm(combined)
+            fused = F.normalize(pre_l2.float(), dim=-1)
+            alignment, alignment_pre_l2 = fused, pre_l2
         representations = dict(local=local, context=context, fused=fused)
         font_logits = ({source: head(reverse_gradient(representations[source], font_grl_coefficient))
                         for source, head in self.font_classifiers.items()}
                        if font_grl_coefficient is not None else {})
+        font_eligible = (eligible_font_windows(dict(token_valid=valid, space_confidence=confidence,
+                          physical_window_indices=physical), self.font_mask_config, font_ink_pixels)
+                         if self.disentangled_font_mode != 'disabled' else None)
+        disentangled_logits = {}
+        if self.normal_font_classifier is not None:
+            normal_input = (font if self.normal_font_level == 'window' else
+                            (font * font_eligible[..., None]).sum(1) /
+                            font_eligible.sum(1, keepdim=True).clamp_min(1))
+            disentangled_logits['normal'] = self.normal_font_classifier(normal_input)
+        if self.adversarial_font_classifier is not None:
+            adversarial_input = (character if self.adversarial_font_level == 'window' else
+                                 (character * font_eligible[..., None]).sum(1) /
+                                 font_eligible.sum(1, keepdim=True).clamp_min(1))
+            disentangled_logits['adversarial'] = self.adversarial_font_classifier(
+                reverse_gradient(adversarial_input, 0. if font_grl_coefficient is None else font_grl_coefficient))
         return dict(local=local, context=context, fused=fused, fused_pre_l2=pre_l2,
+                    alignment=alignment, alignment_pre_l2=alignment_pre_l2,
+                    alignment_embedding=self.alignment_embedding,
+                    character=character, character_pre_l2=character_pre_l2, font=font,
+                    disentangled_font_logits=disentangled_logits, font_eligible=font_eligible,
                     token_valid=valid, physical_window_indices=physical,
                     window_starts=starts_tensor, space_confidence=confidence,
                     fusion_gate=gate, fusion_gate_stats=_gate_stats(gate[valid] if gate is not None else None),
-                    font_logits=font_logits)
+                    font_logits=font_logits, attention_diagnostics=attention_diagnostics,
+                    layer_features=layer_features)

@@ -1,0 +1,29 @@
+{
+  "run": "real_arabicdata2_ab_balanced_20261112",
+  "checkpoint": "/home/ahmedmas/BGU-Lab/AlignmentProject/Weights/real_arabicdata2_ab_balanced_20261112/checkpoint_best.pt",
+  "split": "val",
+  "final_representation": "fused",
+  "annotated_positive_pairs": 0,
+  "verified_negative_pairs": 0,
+  "letter_label_provenance": "DTW pseudo-label unless separately reviewed",
+  "mask_provenance_counts": {
+    "unavailable (bbox ground truth unavailable: no debug/bboxes.json above the line image; no debug/bboxes.json above the line image) | unavailable (bbox ground truth unavailable: no debug/bboxes.json above the line image; no debug/bboxes.json above the line image)": 10
+  },
+  "positive_IoU": null,
+  "positive_Dice": null,
+  "verified_negative_FPR": null,
+  "negatives_cost_greater_fraction": 0.8,
+  "order_negative_cost_gap_mean": -0.001813220977783203,
+  "order_full_margin_fraction": 0.0,
+  "final_layer_effective_rank": 16.439918518066406,
+  "final_layer_variance": 0.002476505469530821,
+  "cross_font_pseudo_letter_gap": 0.011047278648586234,
+  "independent_font_probe_balanced_accuracy": 1.0,
+  "measured_diagnosis": [
+    "Cross-font DTW pseudo-letter cosine gap: 0.011",
+    "Final-layer effective rank: 16.44; compare CNN and intermediate layers above",
+    "Independent line/page held-out font probe: 100.0% balanced accuracy",
+    "Order negatives meeting full margin: 0.0%",
+    "Matcher suppression cannot be selected without reviewed validation masks"
+  ]
+}

@@ -14,6 +14,13 @@ import torch
 from torch.nn import functional as F
 
 
+def _autocast_disabled(device_type):
+    """Keep evaluation matmuls in float32 on supported PyTorch/device pairs."""
+    available = getattr(torch.amp.autocast_mode, 'is_autocast_available', None)
+    supported = available(device_type) if available else device_type in ('cpu', 'cuda')
+    return torch.autocast(device_type=device_type, enabled=False) if supported else nullcontext()
+
+
 def cosine_similarity_matrix(visual, letters):
     if visual.ndim != 2 or letters.ndim != 2 or visual.shape[1] != letters.shape[1]:
         raise ValueError(f'Embedding dimensions must agree: got {tuple(visual.shape)} and {tuple(letters.shape)}; sequence lengths may differ')
@@ -41,9 +48,7 @@ def bidirectional_window_scores(cosine, temperature=.10, reward_offset=0.):
     if ((c < -1.00001) | (c > 1.00001)).any():
         raise ValueError('Window cosine must be in [-1,1]')
     # PyTorch 2.4 has no MPS autocast context, even with enabled=False.
-    context = (torch.autocast(device_type=c.device.type, enabled=False)
-               if torch.amp.autocast_mode.is_autocast_available(c.device.type) else nullcontext())
-    with context:
+    with _autocast_disabled(c.device.type):
         if not c.numel():
             row, column, evidence = c.clone(), c.clone(), c.clone()
         else:

@@ -1,0 +1,23 @@
+representation,task,windows,classes,held_out_balanced_accuracy,label_provenance
+cnn,font,400,2,0.9896551724137931,manuscript ID
+cnn,letter,400,29,,DTW pseudo-label
+layer_1,font,400,2,1.0,manuscript ID
+layer_1,letter,400,29,,DTW pseudo-label
+layer_2,font,400,2,0.99,manuscript ID
+layer_2,letter,400,26,0.07845074788808803,DTW pseudo-label
+layer_3,font,400,2,0.9137931034482758,manuscript ID
+layer_3,letter,400,29,0.07559523809523809,DTW pseudo-label
+layer_4,font,400,2,0.9612903225806452,manuscript ID
+layer_4,letter,400,27,,DTW pseudo-label
+layer_5,font,400,2,0.9366666666666666,manuscript ID
+layer_5,letter,400,28,,DTW pseudo-label
+local,font,400,2,0.9934640522875817,manuscript ID
+local,letter,400,28,,DTW pseudo-label
+context,font,400,2,0.9669117647058824,manuscript ID
+context,letter,400,30,,DTW pseudo-label
+character,font,400,2,0.8233333333333333,manuscript ID
+character,letter,400,29,,DTW pseudo-label
+font_projection,font,400,2,0.903448275862069,manuscript ID
+font_projection,letter,400,28,,DTW pseudo-label
+input_pixels_8x8,font,400,2,0.7971631205673759,manuscript ID
+input_pixels_8x8,letter,400,31,,DTW pseudo-label

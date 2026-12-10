@@ -1,0 +1,33 @@
+{
+  "run": "book_c_phase4_sum_nogate_ft_20261108",
+  "checkpoint": "/home/ahmedmas/BGU-Lab/AlignmentProject/Weights/book_c_phase4_sum_nogate_ft_20261108/checkpoint_best.pt",
+  "split": "val",
+  "final_representation": "fused",
+  "annotated_positive_pairs": 0,
+  "verified_negative_pairs": 0,
+  "letter_label_provenance": "DTW pseudo-label unless separately reviewed",
+  "mask_provenance_counts": {
+    "built from verified exported subword-box LCS (derived): 3 matched units in 3 run(s) | built from verified exported subword-box LCS (derived): 3 matched units in 3 run(s)": 3,
+    "built from verified exported subword-box LCS (derived): 5 matched units in 5 run(s) | built from verified exported subword-box LCS (derived): 5 matched units in 5 run(s)": 3,
+    "built from verified exported subword-box LCS (derived): 4 matched units in 4 run(s) | built from verified exported subword-box LCS (derived): 4 matched units in 4 run(s)": 2,
+    "built from verified exported subword-box LCS (derived): 2 matched units in 1 run(s) | built from verified exported subword-box LCS (derived): 2 matched units in 1 run(s)": 1,
+    "built from verified exported subword-box LCS (derived): 3 matched units in 2 run(s) | built from verified exported subword-box LCS (derived): 3 matched units in 2 run(s)": 1
+  },
+  "positive_IoU": null,
+  "positive_Dice": null,
+  "verified_negative_FPR": null,
+  "negatives_cost_greater_fraction": 0.95,
+  "order_negative_cost_gap_mean": 0.20663410425186157,
+  "order_full_margin_fraction": 0.4,
+  "final_layer_effective_rank": 28.093671798706055,
+  "final_layer_variance": 0.00602357042953372,
+  "cross_font_pseudo_letter_gap": 0.21523310819473881,
+  "independent_font_probe_balanced_accuracy": 1.0,
+  "measured_diagnosis": [
+    "Cross-font DTW pseudo-letter cosine gap: 0.215",
+    "Final-layer effective rank: 28.09; compare CNN and intermediate layers above",
+    "Independent line/page held-out font probe: 100.0% balanced accuracy",
+    "Order negatives meeting full margin: 40.0%",
+    "Matcher suppression cannot be selected without reviewed validation masks"
+  ]
+}

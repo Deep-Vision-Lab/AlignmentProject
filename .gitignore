@@ -27,6 +27,15 @@ logs/performance/
 
 TrainResults/
 [Rr]esults/
+!Results/
+Results/*
+!Results/Evaluation/
+
+# Expanded historical evaluation results are kept locally; the compressed
+# recoverable archive is versioned with Git LFS.
+Archive/evaluation_pre_reorganization_20261208/Results_Evaluation/**
+!Archive/evaluation_pre_reorganization_20261208/Results_Evaluation/README.md
+Archive/evaluation_pre_reorganization_20261208/Results_Evaluation.tar.gz
 
 # External pretrained model source checkouts
 third_party/Restormer/

@@ -1,0 +1,13 @@
+representation,depth,sample_id,category,IoU,Dice,precision,recall,verified_negative_false_positive
+cnn,0,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+cnn,0,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,
+layer_1,1,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+layer_1,1,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,
+layer_2,2,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+layer_2,2,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,
+layer_3,3,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+layer_3,3,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,
+layer_4,4,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+layer_4,4,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,
+layer_5,5,Unalignedlines:b6db7c7886ffb867e234,presumed_non_aligned,,,,,
+layer_5,5,Unalignedlines:1b342ee2361e1d2ffcc5,presumed_non_aligned,,,,,

@@ -463,12 +463,15 @@ def prepare_image(path, image_size=(128, 1024), grayscale=True, crop='auto',
             w = window_width
         starts = window_starts(w, window_width, window_stride, shift_last=preserve_aspect_ratio)
         confidence = []
+        ink_pixels = []
         for start in starts:
             end = min(start + window_width, real_width)
             ratio = float(foreground[:, start:end].mean()) if end > start else 0.
             confidence.append(max(0., 1. - ratio / foreground_threshold) ** 2)
+            ink_pixels.append(int(foreground[:, start:end].sum()))
     else:
         starts = None
+        ink_pixels = None
     pixels = np.array(image, dtype=np.float32) / 255.
     pixels = pixels[..., None] if pixels.ndim == 2 else pixels
     tensor = torch.from_numpy(pixels).permute(2, 0, 1).contiguous()
@@ -479,7 +482,7 @@ def prepare_image(path, image_size=(128, 1024), grayscale=True, crop='auto',
                     padding=w > real_width, real_width=real_width,
                     artificial_pixel_columns=w-real_width, window_starts=starts,
                     valid_windows=len(starts) if starts is not None else None,
-                    space_confidence=confidence)
+                    space_confidence=confidence, font_ink_pixels=ink_pixels)
     return image, tensor, geometry
 
 
@@ -788,6 +791,7 @@ class AlignmentDataset(Dataset):
                     padding_metadata=[dict(artificial_pixel_columns=g['artificial_pixel_columns'],
                                            sequence_padding=0) for g in geometries],
                     space_confidence=[g['space_confidence'] for g in geometries],
+                    font_ink_pixels=[g['font_ink_pixels'] for g in geometries],
                     valid_window_counts=[g['valid_windows'] for g in geometries])
         c = self.negative_config
         if c is not None and negatives_enabled(c):

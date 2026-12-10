@@ -197,10 +197,12 @@ def _typed_ddp_worker(rank, rendezvous, result_path):
         values, _, metadata = generate_typed_negative_transcripts(source, sample_id=str(rank))
         torch.manual_seed(17)
         raw = torch.randn(1, 9, 8, requires_grad=True)
-        loss, _ = compute_loss(dict(fused=raw, fused_pre_l2=raw,
+        loss, stats = compute_loss(dict(fused=raw, fused_pre_l2=raw,
             token_valid=torch.ones(1, 9, dtype=torch.bool)), [source],
             text_encoder('ابتثجحخ', 'اااا'), settings(), negative_texts=[values],
             negative_metadata=[metadata], distributed_statistics=True)
+        assert stats['local_positive_evaluated'] == 0
+        assert stats['local_positive_dtw'] is None
         loss.backward()
         dist.all_reduce(raw.grad); raw.grad.div_(2)
         if rank == 0:

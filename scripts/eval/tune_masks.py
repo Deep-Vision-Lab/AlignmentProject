@@ -360,7 +360,7 @@ def parser():
         help='Folder-pair target/upper limit per split (default 500); balanced mode uses equal classes without duplicating scarce positives')
     p.add_argument('--class-balance',choices=('balanced','natural'),default='balanced',
         help='balanced (default): equal positive/negative counts, limited by distinct available pairs; natural retains the original unequal class mix')
-    p.add_argument('--notebook',type=Path,default=ROOT/'notebooks/model_evaluation.ipynb')
+    p.add_argument('--notebook',type=Path,default=ROOT/'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb')
     p.add_argument('--output',type=Path,default=Path('Results/Evaluation/quantitative_masks'))
     p.add_argument('--cache-dir',type=Path)
     p.add_argument('--device',default='auto')

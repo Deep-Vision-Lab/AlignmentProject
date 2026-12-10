@@ -41,7 +41,7 @@ def identity(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def notebook_baseline(path=ROOT/'notebooks/model_evaluation.ipynb'):
+def notebook_baseline(path=ROOT/'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb'):
     """Read literal settings and execute only the notebook's settings function."""
     book = json.loads(Path(path).read_text())
     cells = [''.join(c['source']) for c in book['cells'] if c['cell_type'] == 'code']
@@ -181,7 +181,8 @@ def confidence_intervals(rows, resamples=2000, seed=42):
 def source_identity():
     files = ['evaluate.py','alignment_candidates.py','evaluation_utils.py','dataset.py','dataloader.py',
              'model.py','cnn_encoder.py','transformer_encoder.py','text_embedding.py','dtw.py','parameters.py',
-             'scripts/eval/mask_quantitative.py','scripts/eval/tune_masks.py', 'notebooks/model_evaluation.ipynb']
+             'scripts/eval/mask_quantitative.py','scripts/eval/tune_masks.py',
+             'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb']
     return {name:file_hash(ROOT/name) for name in files}
 
 

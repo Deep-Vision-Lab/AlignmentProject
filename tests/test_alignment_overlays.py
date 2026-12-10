@@ -103,7 +103,7 @@ def test_notebook_refresh_reloads_stale_plotter_and_redraws_cached_sample(tmp_pa
 
     import evaluation_utils
 
-    book = json.loads((Path(__file__).parents[1] / 'notebooks/model_evaluation.ipynb').read_text())
+    book = json.loads((Path(__file__).parents[1] / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb').read_text())
     source = next(''.join(cell['source']) for cell in book['cells']
                   if cell.get('id') == 'window-color-refresh')
     sides = []

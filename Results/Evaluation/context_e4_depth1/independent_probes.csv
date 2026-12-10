@@ -1,0 +1,11 @@
+representation,task,windows,classes,held_out_balanced_accuracy,label_provenance
+cnn,font,400,2,0.9872611464968153,manuscript ID
+cnn,letter,400,29,,DTW pseudo-label
+layer_1,font,400,2,0.9291338582677166,manuscript ID
+layer_1,letter,400,27,,DTW pseudo-label
+local,font,400,2,0.9849397590361446,manuscript ID
+local,letter,400,30,,DTW pseudo-label
+context,font,400,2,0.9487179487179487,manuscript ID
+context,letter,400,28,,DTW pseudo-label
+input_pixels_8x8,font,400,2,0.8334312573443008,manuscript ID
+input_pixels_8x8,letter,400,28,,DTW pseudo-label

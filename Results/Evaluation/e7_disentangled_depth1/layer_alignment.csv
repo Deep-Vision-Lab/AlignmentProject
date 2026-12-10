@@ -1,0 +1,5 @@
+representation,depth,sample_id,category,IoU,Dice,precision,recall,verified_negative_false_positive
+cnn,0,constructed:c352838d129deba5c50d,presumed_non_aligned,,,,,
+cnn,0,constructed:59679f89fabd435fb03d,presumed_non_aligned,,,,,
+layer_1,1,constructed:c352838d129deba5c50d,presumed_non_aligned,,,,,
+layer_1,1,constructed:59679f89fabd435fb03d,presumed_non_aligned,,,,,

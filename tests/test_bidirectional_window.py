@@ -44,7 +44,9 @@ def test_swap_transposes_scores_for_unequal_lengths():
     ba = match_features(b, a, np.arange(7), np.arange(4), **MODE)
     for key in ('cosine', 'bidirectional_evidence', 'rewards', 'absolute_cosine_eligible'):
         np.testing.assert_allclose(ab[key], ba[key].T, atol=5e-7)
-    np.testing.assert_allclose(ab['log_p_B_given_A'], ba['log_p_A_given_B'].T, atol=5e-7)
+    # Independent float32 matmuls can differ by a few ulps when operands swap.
+    np.testing.assert_allclose(ab['log_p_B_given_A'], ba['log_p_A_given_B'].T,
+                               atol=3e-6, rtol=1e-6)
 
 
 @pytest.mark.parametrize('n,m', [(1, 1), (3, 5), (7, 2)])
@@ -323,7 +325,7 @@ import torch
 import evaluate
 import evaluation_utils
 
-book = json.load(open("notebooks/model_evaluation.ipynb"))
+book = json.load(open("Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb"))
 def cell(prefix):
     return next("".join(c["source"]) for c in book["cells"]
                 if c["cell_type"] == "code" and "".join(c["source"]).startswith(prefix))

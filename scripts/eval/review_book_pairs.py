@@ -439,7 +439,7 @@ def main():
     parser.add_argument('--checkpoint', type=Path, default=ROOT / 'Weights/real_abc_balanced_optional_space_20261108/checkpoint_best.pt')
     parser.add_argument('--output', type=Path, default=ROOT / 'Results/Evaluation/book_pairs_qualitative')
     parser.add_argument('--notebook', type=Path, default=ROOT / 'notebooks/book_pairs_qualitative.ipynb')
-    parser.add_argument('--settings-notebook', type=Path, default=ROOT / 'notebooks/model_evaluation.ipynb')
+    parser.add_argument('--settings-notebook', type=Path, default=ROOT / 'Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb')
     parser.add_argument('--settings-report', type=Path, help='Reuse matching settings from a previous report')
     parser.add_argument('--selection', type=Path, help='Reuse fixed examples and refresh their checkpoint split labels')
     parser.add_argument('--device', help='Default: DEVICE in the settings notebook')
