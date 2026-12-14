@@ -15,6 +15,13 @@
 
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is required for local-source training}"
+if [[ -n "${TRAIN_SOURCE_DIR:-}" ]]; then
+    [[ -f "$TRAIN_SOURCE_DIR/train.py" && -f "$TRAIN_SOURCE_DIR/source_manifest.sha256" ]] || {
+        echo "Incomplete immutable training snapshot: $TRAIN_SOURCE_DIR" >&2; exit 2; }
+    cd "$TRAIN_SOURCE_DIR"
+    sha256sum -c <(grep -v '  ./source_manifest.sha256$' source_manifest.sha256) >/dev/null || {
+        echo 'Training source snapshot changed after submission' >&2; exit 2; }
+fi
 echo "Training source: $PWD"
 echo "Git branch: $(git branch --show-current)"
 echo "Local changes: $(git status --short | wc -l) files"
@@ -50,7 +57,7 @@ if (( RESTART_COUNT > 0 )); then
         esac
     done
     if (( ! HAS_RESUME )); then
-        LATEST="Weights/$RUN_NAME/checkpoint_latest.pt"
+        LATEST="${TRAIN_OUTPUT_ROOT:-Weights}/$RUN_NAME/checkpoint_latest.pt"
         if [[ -s "$LATEST" ]]; then
             if (( HAS_FINETUNE )); then
                 RESTART_ARGS=()
@@ -153,6 +160,17 @@ if (( ! GPU_PREFLIGHT_PASSED )); then
 fi
 
 echo "GPU pre-flight: PASSED"
+
+# A single-process CUDA check cannot detect failure when both training ranks
+# communicate. Exercise the same NCCL process group before loading the model.
+if (( GPUS > 1 )); then
+    echo "NCCL PRE-FLIGHT"
+    if ! python -m torch.distributed.run --standalone --nproc_per_node="$GPUS" \
+        scripts/train/gpu_ddp_preflight.py; then
+        echo "NCCL pre-flight failed on ${SLURMD_NODENAME:-unknown-node}; training was not started. Retry with SLURM_EXCLUDE set to this node." >&2
+        exit 1
+    fi
+fi
 
 # --------------------------------------------------
 # Training

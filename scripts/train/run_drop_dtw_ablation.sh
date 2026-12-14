@@ -28,6 +28,10 @@ elif [[ -d "$DATASET_PATH/P3475/images" && -d "$DATASET_PATH/P400/images" ]]; th
 else
     selected_books=A,B,C
 fi
+book_args=(--books "$selected_books")
+if [[ -n "${ADDITIONAL_DATASETS:-}" ]]; then
+    book_args=(--additional-datasets "$ADDITIONAL_DATASETS")
+fi
 geometry=()
 objective=(--alignment-loss soft_dtw)
 default_batch_size=8
@@ -48,7 +52,7 @@ if [[ "$MODE" == fixed || "$MODE" == b || "$MODE" == c ]]; then
 fi
 bash scripts/train/train.sh real \
     --output-root "$OUTPUT_ROOT" --checkpoint-every 1 \
-    --books "$selected_books" \
+    "${book_args[@]}" \
     --split-mode group --train-ratio 0.8 --val-ratio 0.1 --test-ratio 0.1 \
     --split-seed 42 --seed 42 --negative-seed 42 \
     --image-height 128 --image-width 1024 --window-width 32 --window-stride 16 \

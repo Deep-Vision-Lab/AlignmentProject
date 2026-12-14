@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "dataset": "DataSet/ArabicData2",
+  "split": "val",
+  "split_manifest_sha256": "d5399c38db6f48d103a59d07c31bcf0aa33799fb0fe359858091a6f742a65210",
+  "seed": 42,
+  "sample_ids": [
+    "constructed:1d037847fe05b8b825db",
+    "constructed:0c32f736f79d7022200b",
+    "constructed:79209620e2a314ad939d",
+    "constructed:6b207dc7ab8d2aea70d3",
+    "constructed:649e1ca31598d537cc87",
+    "constructed:2f320cd00a41d2cebb7f",
+    "constructed:1c3f6191a0d6206da204",
+    "constructed:f9468c2a85e4f489ab55",
+    "constructed:199d3307d495a249b3b9",
+    "constructed:b1605d1d865700e535d5"
+  ],
+  "label_status": "constructed presumed negatives; no reviewed mask labels"
+}

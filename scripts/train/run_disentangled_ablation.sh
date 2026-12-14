@@ -15,14 +15,14 @@ case "$experiment" in
   E8) mode=normal; normal_weight="${NORMAL_FONT_WEIGHT:-0.1}" ;;
   E9) mode=adversarial; adversarial_weight="${ADVERSARIAL_FONT_WEIGHT:-0.1}" ;;
 esac
-bash scripts/train/run_drop_dtw_ablation.sh c \
+bash scripts/train/run_drop_dtw_ablation.sh "${PREPROCESSING_ABLATION_MODE:-c}" \
   --alignment-embedding character \
   --character-projection-dim "${CHARACTER_PROJECTION_DIM:-96}" \
   --font-projection-dim "${FONT_PROJECTION_DIM:-32}" \
   --disentangled-font-mode "$mode" \
   --normal-font-weight "$normal_weight" \
   --adversarial-font-weight "$adversarial_weight" \
-  --normal-font-level line --adversarial-font-level window --font-pooling mean \
+  --normal-font-level line --adversarial-font-level "${ADVERSARIAL_FONT_LEVEL:-window}" --font-pooling mean \
   --font-grl-lambda 1.0 --font-grl-schedule dann \
   --font-blank-confidence 0.8 --font-min-ink-pixels 8 \
   --no-font-adversarial --balance-font-domains --local-positive-dtw-weight 0 \

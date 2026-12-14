@@ -28,7 +28,7 @@ from font_adversarial import font_adversarial_loss, disentangled_font_loss, grl_
 from cnn_encoder import simple_cnn_channels
 from losses import compute_loss, resolved_negative_targets
 from model import AlignmentModel, validate_fusion_config
-from parameters import Config, validate_objective, negatives_enabled
+from parameters import Config, validate_objective, negatives_enabled, resolve_preprocessing_mode
 from text_embedding import OrthogonalCharEmbedding
 from text_embedding import ARABIC_LETTERS, clean_letters, fit_letter_prior
 
@@ -55,12 +55,17 @@ def build_model(config, initialize=True):
                           attention_radius=config.attention_radius,
                           positional_encoding=config.positional_encoding,
                           relative_bias_max_distance=config.relative_bias_max_distance,
+                          learnable_residual_gates=config.learnable_residual_gates,
+                          residual_gate_init=config.residual_gate_init,
                           alignment_embedding=config.alignment_embedding,
                           character_projection_dim=config.character_projection_dim,
                           font_projection_dim=config.font_projection_dim,
                           disentangled_font_mode=config.disentangled_font_mode,
                           normal_font_level=config.normal_font_level,
                           adversarial_font_level=config.adversarial_font_level,
+                          adversarial_font_pooling=config.adversarial_font_pooling,
+                          adversarial_gru_hidden_dim=config.adversarial_gru_hidden_dim,
+                          adversarial_gru_layers=config.adversarial_gru_layers,
                           font_blank_confidence=config.font_blank_confidence,
                           font_min_ink_pixels=config.font_min_ink_pixels,
                           font_pooling=config.font_pooling)
@@ -122,7 +127,11 @@ def gradient_stats(model):
                 character_projection=block_norm(('character_projection',)),
                 font_projection=block_norm(('font_projection',)),
                 normal_font_head=block_norm(('normal_font_classifier',)),
-                adversarial_font_head=block_norm(('adversarial_font_classifier',)))
+                adversarial_font_head=block_norm(('adversarial_font_classifier',)),
+                residual_gate_grads={name: float(parameter.grad.detach().float().norm())
+                                     if parameter.grad is not None else None
+                                     for name, parameter in model.transformer.named_parameters()
+                                     if name.startswith(('attention_gates.', 'ffn_gates.'))})
 
 
 def _format_value(value):
@@ -178,14 +187,18 @@ def _batch_postfix(stats, optimizer=None, gradients=None, device=None):
 
 
 def build_loaders(dataset, config, split_ids=None, books=None):
-    if books is None and split_ids is not None:
+    extra_roots = tuple(path.strip() for path in config.additional_datasets.split(',') if path.strip())
+    if extra_roots and books is not None:
+        raise ValueError('Combined datasets auto-discover books; do not pass --books')
+    if books is None and split_ids is not None and not extra_roots:
         ids = [sid for values in split_ids.values() for sid in values]
         prefixes = {sid.split(':', 1)[0] for sid in ids}
         if prefixes and all(prefix in {'BookA', 'BookB', 'BookC'} or
                             re.fullmatch(r'P[0-9]+', prefix) for prefix in prefixes):
             books = sorted(prefix[4:] if prefix.startswith('Book') else prefix
                            for prefix in prefixes)
-    loaders = create_dataloaders(dataset, config.dataset_type, config.train_ratio, config.val_ratio,
+    roots = (dataset, *extra_roots) if extra_roots else dataset
+    loaders = create_dataloaders(roots, config.dataset_type, config.train_ratio, config.val_ratio,
                               config.test_ratio, config.split_mode, config.split_seed,
                               config.batch_size, config.num_workers, config.augmentation,
                               split_ids=split_ids, paired=config.paired, books=books,
@@ -333,6 +346,7 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
     gradient_batches = []
     diagnostics = []
     gates = []
+    residual_batches = []
     if device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(device)
     batch_total = min(len(loader), max_batches) if max_batches else len(loader)
@@ -384,6 +398,8 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
                 output = model(images, space_confidence=confidence if all(row is not None for row in confidence) else None,
                                window_tensors=windows, font_grl_coefficient=grl,
                                font_ink_pixels=ink_rows)
+            raw_model = model.module if isinstance(model, DistributedDataParallel) else model
+            residual_batches.append(raw_model.transformer.last_residual_norms)
             loss,stats = compute_loss(output,texts,text_encoder,active_config, negative_texts=negative_texts,
                                      negative_metadata=negative_metadata,
                                      distributed_statistics=distributed,
@@ -547,6 +563,11 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
         dist.all_reduce(typed_totals)
         dist.all_reduce(drop_totals)
         dist.all_reduce(local_totals)
+        residual_per_rank = [None] * dist.get_world_size()
+        dist.all_gather_object(residual_per_rank, (residual_batches,
+            [row['residual_gate_grads'] for row in gradient_batches]))
+        residual_batches = [entry for rows, _ in residual_per_rank for entry in rows]
+        gate_gradient_batches = [entry for _, rows in residual_per_rank for entry in rows]
         if config.font_adversarial:
             dist.all_reduce(font_totals)
         if config.disentangled_font_mode != 'disabled':
@@ -574,6 +595,8 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
             target_min_seen = min(target_min_seen, target_low)
             target_max_seen = max(target_max_seen, target_high)
             strong_cost_min = min(strong_cost_min, strong_low)
+    else:
+        gate_gradient_batches = [row['residual_gate_grads'] for row in gradient_batches]
     (dtw_sum,n,skipped,sig_sum,tokens,windows,letters,batches,neg_sum,ranked,
      candidates,correct,margins,negative_cost_sum,margin_violations,absolute_sum,
      ranking_sum,wrong_sum,hard_cost_sum,hard_count,target_sum,target_success,
@@ -747,6 +770,25 @@ def _run_epoch(model, text_encoder, loader, config, device, optimizer=None, max_
                            'alignment_recall'),
                           (mask_totals[:4] / mask_totals[-1]).tolist()))
     result['alignment_mask_pairs'] = int(mask_totals[-1].item())
+    raw_model = model.module if isinstance(model, DistributedDataParallel) else model
+    transformer = raw_model.transformer
+    result['residual_layers'] = []
+    for index in range(len(transformer.layers)):
+        def mean_residual(key):
+            values = [row[index][key] for row in residual_batches]
+            return sum(values) / len(values) if values else None
+        def mean_gate_gradient(key):
+            values = [row.get(f'{key}.{index}') for row in gate_gradient_batches]
+            values = [value for value in values if value is not None]
+            return sum(values) / len(values) if values else None
+        result['residual_layers'].append(dict(
+            layer=index + 1,
+            alpha=float(transformer.attention_gates[index].detach()) if transformer.attention_gates is not None else 1.,
+            beta=float(transformer.ffn_gates[index].detach()) if transformer.ffn_gates is not None else 1.,
+            alpha_grad_norm=mean_gate_gradient('attention_gates'),
+            beta_grad_norm=mean_gate_gradient('ffn_gates'),
+            input_norm=mean_residual('input'), attention_update_norm=mean_residual('attention'),
+            ffn_update_norm=mean_residual('ffn'), output_norm=mean_residual('output')))
     result['cross_font_dice'] = (float(cross_mask_totals[0] / cross_mask_totals[1])
                                  if cross_mask_totals[1] else None)
     result['cross_font_mask_pairs'] = int(cross_mask_totals[1].item())
@@ -818,7 +860,8 @@ def save_checkpoint(path,model,optimizer,epoch,best_val,config,text_encoder,spli
                    source_branch=subprocess.run(['git', 'branch', '--show-current'], capture_output=True,
                                                 text=True, check=False).stdout.strip(),
                    source_status=subprocess.run(['git', 'status', '--short'], capture_output=True,
-                                                text=True, check=False).stdout.strip(), **metadata)
+                                                text=True, check=False).stdout.strip(),
+                   source_snapshot_sha256=os.environ.get('TRAIN_SOURCE_SHA256'), **metadata)
     path = Path(path)
     temporary = path.with_suffix('.tmp')
     torch.save(payload,temporary)
@@ -868,29 +911,32 @@ def _print_dataset_summary(args, config, loaders, text_encoder):
     print('=' * 60, flush=True)
     print('DATASET', flush=True)
     print('=' * 60, flush=True)
-    print(f'Path: {Path(args.dataset).resolve()}', flush=True)
+    print(f'Paths: {train_loader.dataset.source_roots}', flush=True)
     print(f'Type: {train_loader.dataset.dataset_type}', flush=True)
     print(f'Total samples: {sum(len(loader.dataset) for loader in loaders)}', flush=True)
     for name, loader in (('Train', train_loader), ('Validation', val_loader), ('Test', test_loader)):
         print(f'{name}:', flush=True)
         print(f'  samples: {len(loader.dataset)}', flush=True)
         print(f'  batches: {len(loader)}', flush=True)
-        if loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named'}:
+        if loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named', 'multi_book'}:
             by_book = Counter(record['book_id'] for record in loader.dataset.records)
             print(f'  books: {dict(sorted(by_book.items()))}', flush=True)
-    if train_loader.dataset.source_layout == 'book_flat':
+    if train_loader.dataset.source_layout == 'multi_book':
+        print('Combined datasets: each source/book is split by page; source IDs remain distinct.', flush=True)
+    elif train_loader.dataset.source_layout == 'book_flat':
         print('ArabicData2 CSV line splits overlap pages; using page-safe group splits.', flush=True)
     elif train_loader.dataset.source_layout == 'book_named':
         print('Named-book line images grouped by filename page for page-safe splits.', flush=True)
     print(f'Split mode: {config.split_mode}', flush=True)
     print(f'Split ratios: {config.train_ratio:.2f} / {config.val_ratio:.2f} / {config.test_ratio:.2f}', flush=True)
-    if train_loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named'}:
+    if train_loader.dataset.source_layout in {'book_lines', 'book_flat', 'book_named', 'multi_book'}:
         print(f'Balance books: {"ON" if config.balance_books else "OFF (all lines retained)"}', flush=True)
     print('Augmentation:', flush=True)
     print(f'  train: {"ON" if train_loader.dataset.augment else "OFF"}', flush=True)
     print(f'  validation: {"ON" if val_loader.dataset.augment else "OFF"}', flush=True)
     print(f'  test: {"ON" if test_loader.dataset.augment else "OFF"}', flush=True)
     print(f'Image size: {"original cropped size" if config.original_image_size else f"{config.image_height}x{config.image_width}"}', flush=True)
+    print(f'Preprocessing mode: {config.preprocessing_mode}', flush=True)
     print(f'Aspect-ratio preserving: {config.preserve_aspect_ratio}; variable windows: {config.variable_length_windows}', flush=True)
     print(f'Alignment loss: {config.alignment_loss}; PAD mandatory drop: {config.enable_padding_drop}', flush=True)
     if config.alignment_loss == 'soft_drop_dtw':
@@ -974,6 +1020,8 @@ def _print_runtime(device, world, rank, config):
     print(f'Transformer: {config.transformer_layers or "preset"} layers; '
           f'{config.transformer_heads or "preset"} heads; {config.attention_mode} attention; '
           f'radius={config.attention_radius}; position={config.positional_encoding}', flush=True)
+    print(f'Learnable residual gates: {config.learnable_residual_gates}; '
+          f'initial alpha/beta: {config.residual_gate_init}', flush=True)
     print(f'Gated fusion: {"enabled" if config.use_gated_fusion else "disabled"}', flush=True)
     print(f'Font adversarial: {"enabled" if config.font_adversarial else "disabled"}', flush=True)
     print(f'Balanced domain sampling: {config.balance_font_domains or config.font_adversarial}', flush=True)
@@ -983,6 +1031,8 @@ def _print_runtime(device, world, rank, config):
               f'{config.normal_font_weight}/{config.adversarial_font_weight}', flush=True)
         print(f'Font levels normal/adversarial: {config.normal_font_level}/{config.adversarial_font_level}; '
               f'pooling: {config.font_pooling}', flush=True)
+        print(f'Adversarial pooling: {config.adversarial_font_pooling}; GRU hidden/layers: '
+              f'{config.adversarial_gru_hidden_dim}/{config.adversarial_gru_layers}', flush=True)
         print(f'GRL lambda/schedule: {config.font_grl_lambda}/{config.font_grl_schedule}', flush=True)
     print(f'Local positive DTW weight: {config.local_positive_dtw_weight}', flush=True)
     print(f'Checkpoint selection: {config.checkpoint_selection}', flush=True)
@@ -1121,6 +1171,13 @@ def _print_epoch_summary(epoch, epochs, train_stats, val_stats, gradients, previ
                        ('Normal font head', 'normal_font_head_mean'),
                        ('Adversarial font head', 'adversarial_font_head_mean')):
         if gradients.get(key): print(f'  {label}: {gradients[key]:.4f}', flush=True)
+    print('TRANSFORMER RESIDUALS', flush=True)
+    for row in train_stats['residual_layers']:
+        print(f'  layer {row["layer"]}: alpha={row["alpha"]:.4f} beta={row["beta"]:.4f} '
+              f'gate grad={value(row["alpha_grad_norm"])}/{value(row["beta_grad_norm"])} '
+              f'activation norms in/attn/ffn/out={value(row["input_norm"])}/'
+              f'{value(row["attention_update_norm"])}/{value(row["ffn_update_norm"])}/'
+              f'{value(row["output_norm"])}', flush=True)
     print('', flush=True)
     print('VALIDATION', flush=True)
     print(f'  total loss:        {value(val_stats["total"])}', flush=True)
@@ -1166,6 +1223,7 @@ def main(argv=None, epoch_callback=None):
                         help='Save latest every N epochs (best is always saved); default 1 for preemption safety')
     parser.add_argument('--device',default='auto')
     parser.add_argument('--max-batches',type=int,default=0,help='Explicit smoke cap on BOTH passes; 0=full splits')
+    parser.add_argument('--split-manifest', help='Frozen train/val/test sample IDs for a fresh controlled run')
     parser.add_argument('--resume',help='New-format checkpoint; config must match (epochs may increase)')
     parser.add_argument('--restart-after-preemption', action='store_true',
                         help='SLURM requeue only: retry a run that has no complete checkpoint yet')
@@ -1193,6 +1251,15 @@ def main(argv=None, epoch_callback=None):
         config = replace(inherited, **{
             f.name: getattr(args, f.name) for f in fields(Config)
             if '--' + f.name.replace('_', '-') in explicit})
+    config = resolve_preprocessing_mode(config)
+    if args.split_manifest and (args.resume or args.finetune):
+        raise ValueError('--split-manifest is for fresh runs; resume replays checkpoint membership')
+    explicit_split_ids = None
+    if args.split_manifest:
+        explicit_split_ids = json.loads(Path(args.split_manifest).read_text())
+        if set(explicit_split_ids) != {'train', 'val', 'test'} or any(
+                not isinstance(explicit_split_ids[name], list) for name in ('train', 'val', 'test')):
+            raise ValueError('Split manifest must contain train, val and test ID lists')
     negative_controls = {'--negative-count', '--negative-margin', '--negative-severity',
                          '--negative-operations', '--negative-seed', '--negative-warmup-epochs',
                          '--negative-curriculum-epochs', '--negative-loss-type',
@@ -1226,7 +1293,7 @@ def main(argv=None, epoch_callback=None):
     preflight_loaders = None
     if (config.font_adversarial or config.disentangled_font_mode != 'disabled') and not args.resume:
         source_ids = (source['split_ids'] if args.finetune and not args.finetune_new_split
-                      else None)
+                      else explicit_split_ids)
         preflight_loaders = build_loaders(args.dataset, config, source_ids, books=books)
         config.font_domain_names = ','.join(_training_domains(preflight_loaders[0].dataset))
     elif (config.font_adversarial or config.disentangled_font_mode != 'disabled') and args.resume and not config.font_domain_names:
@@ -1308,13 +1375,14 @@ def main(argv=None, epoch_callback=None):
         text_dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
         text = OrthogonalCharEmbedding(text_dim,config.text_vocab_size,config.text_embedding_seed).to(device)
     model_parameter_count = sum(parameter.numel() for parameter in model.parameters())
-    if args.resume and books is None:
+    if args.resume and books is None and not config.additional_datasets:
         books = tuple(saved['selected_books']) if saved.get('selected_books') else None
-    if args.resume and saved.get('selected_books') and tuple(saved['selected_books']) != books:
+    if args.resume and saved.get('selected_books') and not config.additional_datasets and tuple(saved['selected_books']) != books:
         raise ValueError('Resume books differ from checkpoint')
     if args.finetune and args.finetune_new_split and books is None:
         raise ValueError('--finetune-new-split requires an explicit --books selection')
-    source_splits = saved['split_ids'] if saved and not args.finetune_new_split else None
+    source_splits = (saved['split_ids'] if saved and not args.finetune_new_split
+                     else explicit_split_ids)
     loaders = preflight_loaders or build_loaders(args.dataset,config,source_splits,books=books)
     train_loader,val_loader,_test_loader = loaders  # Never iterate test during training.
     if (config.font_adversarial or config.disentangled_font_mode != 'disabled') and config.font_domain_names.split(',') != _training_domains(train_loader.dataset):
@@ -1447,6 +1515,8 @@ def main(argv=None, epoch_callback=None):
                           source_checkpoint=args.finetune or args.resume,
                           source_config=saved['config'] if saved else None,
                           selected_books=list(loaders[0].dataset.selected_books) if loaders[0].dataset.source_layout else None,
+                          dataset_roots=list(loaders[0].dataset.source_roots),
+                          split_manifest_source=str(Path(args.split_manifest).resolve()) if args.split_manifest else None,
                           source_split_manifest_sha256=saved.get('split_manifest_sha256') if saved else None,
                           negative_target_reference=target_reference)
             kwargs['checkpoint_every'] = args.checkpoint_every

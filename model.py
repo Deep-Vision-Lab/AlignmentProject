@@ -83,7 +83,9 @@ class AlignmentModel(nn.Module):
                  font_projection_dim=32, disentangled_font_mode='disabled',
                  normal_font_level='line', adversarial_font_level='window',
                  font_blank_confidence=.8, font_min_ink_pixels=8,
-                 font_pooling='mean'):
+                 font_pooling='mean', learnable_residual_gates=False,
+                 residual_gate_init=.1, adversarial_font_pooling='window',
+                 adversarial_gru_hidden_dim=128, adversarial_gru_layers=2):
         super().__init__()
         self.window_width, self.stride, self.rtl = window_width, stride, rtl
         self.variable_length_windows = variable_length_windows
@@ -93,6 +95,11 @@ class AlignmentModel(nn.Module):
         self.alignment_embedding = alignment_embedding
         self.disentangled_font_mode = disentangled_font_mode
         self.normal_font_level, self.adversarial_font_level = normal_font_level, adversarial_font_level
+        if adversarial_font_pooling not in {'window', 'gru'} or adversarial_gru_hidden_dim < 1 or adversarial_gru_layers < 1:
+            raise ValueError('Invalid adversarial font pooling or GRU dimensions')
+        if adversarial_font_pooling == 'gru' and adversarial_font_level != 'line':
+            raise ValueError('GRU adversarial pooling requires line-level font loss')
+        self.adversarial_font_pooling = adversarial_font_pooling
         self.font_mask_config = type('FontMaskConfig', (), dict(font_blank_confidence=font_blank_confidence,
                                                                font_min_ink_pixels=font_min_ink_pixels))()
         if font_pooling != 'mean':
@@ -103,7 +110,8 @@ class AlignmentModel(nn.Module):
                                                use_positional_encoding, transformer_dropout,
                                                transformer_layers, transformer_heads,
                                                attention_mode, attention_radius, positional_encoding,
-                                               relative_bias_max_distance)
+                                               relative_bias_max_distance, learnable_residual_gates,
+                                               residual_gate_init)
         self.fusion = (SelectableFusion(embedding_dim, self.transformer.dim, embedding_dim,
                                        self.fusion_mode, self.use_gated_fusion)
                        if fusion_mode != 'none' else None)
@@ -120,8 +128,13 @@ class AlignmentModel(nn.Module):
             nn.Linear(font_projection_dim, font_classifier_hidden_dim), nn.ReLU(),
             nn.Linear(font_classifier_hidden_dim, font_domain_count))
             if disentangled_font_mode in {'normal', 'both'} else None)
+        self.adversarial_font_gru = (nn.GRU(character_projection_dim, adversarial_gru_hidden_dim,
+                                           adversarial_gru_layers, batch_first=True)
+                                     if disentangled_font_mode in {'adversarial', 'both'}
+                                     and adversarial_font_pooling == 'gru' else None)
         self.adversarial_font_classifier = (nn.Sequential(
-            nn.Linear(character_projection_dim, font_classifier_hidden_dim), nn.ReLU(),
+            nn.Linear(adversarial_gru_hidden_dim if self.adversarial_font_gru is not None
+                      else character_projection_dim, font_classifier_hidden_dim), nn.ReLU(),
             nn.Linear(font_classifier_hidden_dim, font_domain_count))
             if disentangled_font_mode in {'adversarial', 'both'} else None)
         self.font_classifiers = nn.ModuleDict()
@@ -265,11 +278,26 @@ class AlignmentModel(nn.Module):
                             font_eligible.sum(1, keepdim=True).clamp_min(1))
             disentangled_logits['normal'] = self.normal_font_classifier(normal_input)
         if self.adversarial_font_classifier is not None:
-            adversarial_input = (character if self.adversarial_font_level == 'window' else
-                                 (character * font_eligible[..., None]).sum(1) /
-                                 font_eligible.sum(1, keepdim=True).clamp_min(1))
-            disentangled_logits['adversarial'] = self.adversarial_font_classifier(
-                reverse_gradient(adversarial_input, 0. if font_grl_coefficient is None else font_grl_coefficient))
+            coefficient = 0. if font_grl_coefficient is None else font_grl_coefficient
+            if self.adversarial_font_gru is not None:
+                # Select eligible windows in the existing RTL reading order. Empty
+                # lines use a dummy zero step and are excluded by the loss mask.
+                rows = [character[i, font_eligible[i]] for i in range(len(character))]
+                lengths = [max(len(row), 1) for row in rows]
+                padded = torch.nn.utils.rnn.pad_sequence(
+                    [row if len(row) else character.new_zeros(1, character.shape[-1])
+                     for row in rows], batch_first=True)
+                reversed_rows = reverse_gradient(padded, coefficient)
+                packed = torch.nn.utils.rnn.pack_padded_sequence(
+                    reversed_rows, lengths, batch_first=True, enforce_sorted=False)
+                _, hidden = self.adversarial_font_gru(packed)
+                adversarial_input = hidden[-1]
+            else:
+                adversarial_input = (character if self.adversarial_font_level == 'window' else
+                                     (character * font_eligible[..., None]).sum(1) /
+                                     font_eligible.sum(1, keepdim=True).clamp_min(1))
+                adversarial_input = reverse_gradient(adversarial_input, coefficient)
+            disentangled_logits['adversarial'] = self.adversarial_font_classifier(adversarial_input)
         return dict(local=local, context=context, fused=fused, fused_pre_l2=pre_l2,
                     alignment=alignment, alignment_pre_l2=alignment_pre_l2,
                     alignment_embedding=self.alignment_embedding,

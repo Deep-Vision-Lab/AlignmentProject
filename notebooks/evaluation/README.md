@@ -2,6 +2,12 @@
 
 Open `evaluation_<run>.ipynb` and run it from the first cell. Each notebook loads one checkpoint directory only. Change `CHECKPOINT_KIND` from `best` to `latest` to inspect the latest saved epoch. The saved checkpoint configuration reconstructs the model and its training split; the notebook's device setting selects MPS on a supported Mac, CUDA where available, or CPU.
 
+`evaluation_G3_depth5_ArabicData_combined.ipynb` is reserved for the proposed
+ArabicData + ArabicData2 run. It replays both roots from the checkpoint, shows
+per-source split counts, and requires reviewed pair annotations before reporting
+mask IoU or Dice. Its checkpoint will exist only after that run is approved and
+completed.
+
 `TRANSFORMER_LAYER_SELECTION` accepts `'all'`, one layer number such as `'3'`, or comma-separated layer numbers such as `'1,3,5'`. CNN diagnostics remain included. Missing layers raise an error instead of silently using another depth.
 
 ArabicData2 (`P3475`, `P400`) and the saved validation split are the default. The notebook switches to a checkpoint's recorded source dataset when it differs, so old runs keep their own split membership. On another machine, set `DATASET` to the local copy; an unavailable HPC path is accepted only when the local directory has the same dataset name or a matching copy exists under `DataSet/`. Checkpoint and source dataset are printed before inference. Missing checkpoints stop with a clear message; a checkpoint from an unfinished run is labelled interim.

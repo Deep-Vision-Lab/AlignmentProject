@@ -492,7 +492,11 @@ class AlignmentDataset(Dataset):
                  books=None, preserve_aspect_ratio=False, window_width=None,
                  window_stride=None, space_foreground_threshold=.05,
                  original_image_size=False):
-        self.root = Path(root).expanduser().resolve()
+        roots = tuple(root) if isinstance(root, (tuple, list)) else (root,)
+        if not roots or len({str(Path(path).expanduser().resolve()) for path in roots}) != len(roots):
+            raise ValueError('Dataset roots must be distinct and nonempty')
+        self.root = Path(roots[0]).expanduser().resolve()
+        self.source_roots = tuple(str(Path(path).expanduser().resolve()) for path in roots)
         self.augment = bool(augment and split not in {'val', 'valid', 'test'})
         self.paired = bool(paired)
         self.negative_config = None
@@ -505,6 +509,39 @@ class AlignmentDataset(Dataset):
         self.space_foreground_threshold = space_foreground_threshold
         if self.preserve_aspect_ratio and (not self.window_width or not self.window_stride):
             raise ValueError('Variable-width dataset requires window_width and window_stride')
+        if len(roots) > 1:
+            if books is not None or paired or dataset_type not in {'auto', 'real'}:
+                raise ValueError('Combined line datasets require auto-discovered books, unpaired real data')
+            if len({Path(path).name for path in self.source_roots}) != len(self.source_roots):
+                raise ValueError('Combined dataset roots need distinct folder names for stable IDs')
+            self.dataset_type, self.source_layout = 'real', 'multi_book'
+            self.records, selected = [], []
+            for source in self.source_roots:
+                folder = Path(source)
+                local_books = tuple(sorted(p.name[4:] for p in folder.iterdir()
+                                           if p.is_dir() and p.name in {'BookA', 'BookB', 'BookC'}
+                                           and (p / 'lines.jsonl').is_file()))
+                child = AlignmentDataset(source, dataset_type='real', augment=False,
+                    image_size=image_size, grayscale=grayscale, crop=crop, binarize=binarize,
+                    books=local_books or None, preserve_aspect_ratio=preserve_aspect_ratio,
+                    window_width=window_width, window_stride=window_stride,
+                    space_foreground_threshold=space_foreground_threshold,
+                    original_image_size=original_image_size)
+                namespace = folder.name
+                for record in child.records:
+                    record['sample_id'] = f'{namespace}:{record["sample_id"]}'
+                    record['group_id'] = f'{namespace}:{record["group_id"]}'
+                    record['book_id'] = f'{namespace}:{record["book_id"]}'
+                    for side in record['sides']:
+                        side['domain_id'] = f'{namespace}:{side["domain_id"]}'
+                    self.records.append(record)
+                selected.extend(f'{namespace}:{book}' for book in child.selected_books)
+            self.selected_books = tuple(selected)
+            if len({r['sample_id'] for r in self.records}) != len(self.records):
+                raise ValueError('Combined dataset contains duplicate sample IDs')
+            if not self.records:
+                raise ValueError('Combined dataset contains no line records')
+            return
         manifest = self.root if self.root.is_file() else self.root / 'dataset_manifest.jsonl'
         if self.root.is_file():
             self.root = self.root.parent
@@ -514,6 +551,19 @@ class AlignmentDataset(Dataset):
             p.name for p in self.root.iterdir() if p.is_dir()
             and re.fullmatch(r'P[0-9]+', p.name)
             and (p / 'images').is_dir() and (p / 'text').is_dir())))
+        if not manifest.exists() and not named_books:
+            # Recent ArabicData2 exports use "Book A"/"Book B" directories;
+            # the manuscript identity is the common filename prefix.
+            book_folders = [p for p in self.root.iterdir() if p.is_dir()
+                            and re.fullmatch(r'Book [A-Z]', p.name)
+                            and (p / 'images').is_dir() and (p / 'text').is_dir()]
+            names = []
+            for folder in book_folders:
+                prefixes = {p.stem.split('_', 1)[0] for p in (folder / 'images').glob('*.png')}
+                if len(prefixes) != 1 or not re.fullmatch(r'P[0-9]+', next(iter(prefixes))):
+                    raise ValueError(f'{folder}: expected one P-number manuscript prefix')
+                names.append(next(iter(prefixes)))
+            named_books = tuple(sorted(names))
         selected_books = tuple(books) if books is not None else (named_books or ('A', 'B'))
         if not selected_books or len(set(selected_books)) != len(selected_books) or any(
                 book not in {'A', 'B', 'C'} and not re.fullmatch(r'P[0-9]+', book)
@@ -522,7 +572,11 @@ class AlignmentDataset(Dataset):
         book_manifests = {book: self.root / f'Book{book}' / 'lines.jsonl' for book in selected_books}
         flat_indexes = {book: self.root / f'Book{book}' / 'align' / 'alignments.csv'
                         for book in selected_books}
-        named_folders = {book: self.root / book for book in selected_books}
+        named_folders = {book: (self.root / book if (self.root / book).is_dir() else
+                                next((p for p in self.root.iterdir() if p.is_dir()
+                                      and re.fullmatch(r'Book [A-Z]', p.name)
+                                      and any((p / 'images').glob(book + '_*.png'))), self.root / book))
+                         for book in selected_books}
         self.source_layout = ('book_lines' if all(path.is_file() for path in book_manifests.values())
                               else 'book_flat' if all(path.is_file() for path in flat_indexes.values())
                               else 'book_named' if all((path / 'images').is_dir() and

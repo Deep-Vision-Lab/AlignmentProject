@@ -131,3 +131,38 @@ def test_named_books_balance_replay_and_keep_pages_disjoint(tmp_path):
     replay = build_loaders(root, Config(dataset_type='real', num_workers=0, split_seed=999), ids)
     assert [[r['sample_id'] for r in loader.dataset.records] for loader in replay] == list(ids.values())
     assert replay[0].dataset.selected_books == ('P3475', 'P400')
+
+
+def test_combined_arabic_roots_and_spaced_named_folders(tmp_path):
+    from collections import Counter
+    from parameters import Config
+    from train import build_loaders
+
+    first = make_book_c(make_book_lines(tmp_path / 'ArabicData'))
+    second = make_named_books(tmp_path / 'ArabicData2')
+    (second / 'P3475').rename(second / 'Book A')
+    (second / 'P400').rename(second / 'Book B')
+    config = Config(dataset_type='real', additional_datasets=str(second), num_workers=0)
+    loaders = build_loaders(first, config)
+    assert loaders[0].dataset.source_layout == 'multi_book'
+    assert set(loaders[0].dataset.selected_books) == {
+        'ArabicData:A', 'ArabicData:B', 'ArabicData:C',
+        'ArabicData2:P3475', 'ArabicData2:P400'}
+    for loader in loaders:
+        counts = Counter(record['book_id'] for record in loader.dataset.records)
+        assert len(set(counts.values())) <= 1
+    groups = [{r['group_id'] for r in loader.dataset.records} for loader in loaders]
+    assert all(not groups[i] & groups[j] for i in range(3) for j in range(i + 1, 3))
+    ids = {name: [r['sample_id'] for r in loader.dataset.records]
+           for name, loader in zip(('train', 'val', 'test'), loaders)}
+    replay = build_loaders(first, config, ids)
+    assert [[r['sample_id'] for r in loader.dataset.records] for loader in replay] == list(ids.values())
+    assert all(side['domain_id'].startswith(('ArabicData:', 'ArabicData2:'))
+               for loader in replay for record in loader.dataset.records for side in record['sides'])
+    all_lines = build_loaders(first, Config(dataset_type='real', additional_datasets=str(second),
+                                            balance_books=False, num_workers=0))
+    from dataset import AlignmentDataset
+    expected = len(AlignmentDataset(first, dataset_type='real', books=('A', 'B', 'C'))) + \
+        len(AlignmentDataset(second, dataset_type='real'))
+    assert sum(len(loader.dataset) for loader in all_lines) == expected
+    assert sum(len(loader.dataset) for loader in all_lines) > sum(len(loader.dataset) for loader in loaders)

@@ -27,7 +27,8 @@ class _SelfAttention(nn.MultiheadAttention):
 class TransformerEncoder(nn.Module):
     def __init__(self, preset='tiny', embedding_dim=None, use_positional_encoding=False, dropout=0.,
                  layers=0, heads=0, attention_mode='global', attention_radius=4,
-                 positional_encoding='legacy', relative_bias_max_distance=128):
+                 positional_encoding='legacy', relative_bias_max_distance=128,
+                 learnable_residual_gates=False, residual_gate_init=.1):
         super().__init__()
         if preset not in PRESETS:
             raise ValueError(f'Unknown Transformer preset: {preset}')
@@ -49,6 +50,9 @@ class TransformerEncoder(nn.Module):
         self.attention_mode, self.attention_radius = attention_mode, attention_radius
         self.positional_encoding = positional_encoding
         self.relative_bias_max_distance = relative_bias_max_distance
+        if not math.isfinite(residual_gate_init) or residual_gate_init < 0:
+            raise ValueError('residual_gate_init must be finite and nonnegative')
+        self.learnable_residual_gates = learnable_residual_gates
         self.use_positional_encoding = (use_positional_encoding if positional_encoding == 'legacy'
                                         else positional_encoding == 'absolute')
         # Construct each layer independently; no cloned initial parameters.
@@ -58,6 +62,10 @@ class TransformerEncoder(nn.Module):
                                                 activation='gelu', batch_first=True, norm_first=True)
             layer.self_attn = _SelfAttention(self.dim, heads, dropout=dropout, batch_first=True)
             self.layers.append(layer)
+        self.attention_gates = (nn.ParameterList([nn.Parameter(torch.tensor(float(residual_gate_init)))
+                           for _ in range(depth)]) if learnable_residual_gates else None)
+        self.ffn_gates = (nn.ParameterList([nn.Parameter(torch.tensor(float(residual_gate_init)))
+                           for _ in range(depth)]) if learnable_residual_gates else None)
         # Old global/no-position checkpoints have no additional parameters.
         self.relative_bias = (nn.ParameterList([
             nn.Parameter(torch.zeros(heads, 2 * relative_bias_max_distance + 1))
@@ -108,6 +116,7 @@ class TransformerEncoder(nn.Module):
         mask = ~token_valid if token_valid is not None else None
         diagnostics = []
         layer_features = []
+        residual_norms = []
         for index, layer in enumerate(self.layers):
             before = tokens
             normalized = layer.norm1(tokens)
@@ -118,17 +127,29 @@ class TransformerEncoder(nn.Module):
                 key_padding_mask=mask if attention_mask is None else None,
                 attn_mask=attention_mask, need_weights=return_diagnostics,
                 average_attn_weights=False)
-            tokens = tokens + layer.dropout1(attention)
+            attention_update = layer.dropout1(attention)
+            tokens = tokens + (self.attention_gates[index] if self.attention_gates is not None else 1.) * attention_update
             hidden = layer.linear2(layer.dropout(layer.activation(layer.linear1(layer.norm2(tokens)))))
-            tokens = tokens + layer.dropout2(hidden)
+            ffn_update = layer.dropout2(hidden)
+            tokens = tokens + (self.ffn_gates[index] if self.ffn_gates is not None else 1.) * ffn_update
+            with torch.no_grad():
+                active = token_valid if token_valid is not None else torch.ones(
+                    tokens.shape[:2], dtype=torch.bool, device=tokens.device)
+                residual_norms.append(dict(input=float(before.detach()[active].float().norm(dim=-1).mean()),
+                                           attention=float(attention_update.detach()[active].float().norm(dim=-1).mean()),
+                                           ffn=float(ffn_update.detach()[active].float().norm(dim=-1).mean()),
+                                           output=float(tokens.detach()[active].float().norm(dim=-1).mean())))
             if return_layer_features:
                 layer_features.append(tokens.detach())
             if return_diagnostics:
                 q, k, v = F.linear(normalized, layer.self_attn.in_proj_weight,
                                    layer.self_attn.in_proj_bias).chunk(3, dim=-1)
                 diagnostics.append(dict(attention=weights.detach(), q=q.detach(), k=k.detach(),
-                                        v=v.detach(), before=before.detach(), after=tokens.detach()))
+                                        v=v.detach(), before=before.detach(), after=tokens.detach(),
+                                        attention_update_norm=attention_update.detach().float().norm(dim=-1),
+                                        ffn_update_norm=ffn_update.detach().float().norm(dim=-1)))
         result = self.norm(tokens)
+        self.last_residual_norms = residual_norms
         if return_layer_features:
             return result, diagnostics, tuple(layer_features)
         return (result, diagnostics) if return_diagnostics else result

@@ -150,6 +150,30 @@ def test_drop_preset_discovers_new_arabicdata2_books(tmp_path):
     assert '--variable-width-images' not in fixed
 
 
+def test_combined_dataset_launcher_forwards_extra_root_without_book_filter(tmp_path):
+    fake_bin = tmp_path / 'bin'; fake_bin.mkdir()
+    sbatch = fake_bin / 'sbatch'
+    sbatch.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+    sbatch.chmod(0o755)
+    uname = fake_bin / 'uname'
+    uname.write_text('#!/usr/bin/env bash\nprintf "Linux\\n"\n')
+    uname.chmod(0o755)
+    first = str(ROOT / 'DataSet/ArabicData')
+    second = str(ROOT / 'DataSet/ArabicData2')
+    env = dict(os.environ, PATH=f'{fake_bin}:{os.environ["PATH"]}',
+               DATASET_PATH=first, ADDITIONAL_DATASETS=second,
+               RUN_NAME='g3_depth5_combined_parse')
+    flags = ['--no-balance-books', '--learnable-residual-gates',
+             '--adversarial-font-pooling', 'gru']
+    lines = subprocess.run(['bash', 'scripts/train/run_drop_dtw_ablation.sh', 'c', *flags],
+                           cwd=ROOT, env=env, text=True, capture_output=True, check=True).stdout.splitlines()
+    assert lines[lines.index('--dataset') + 1] == first
+    assert lines[lines.index('--additional-datasets') + 1] == second
+    assert '--books' not in lines
+    for flag in flags:
+        assert flag in lines
+
+
 def test_negative_environment_variable_is_rejected_instead_of_ignored():
     completed = subprocess.run(['bash', 'scripts/train/train.sh', 'real'],
                                cwd=ROOT, env=dict(os.environ, NEGATIVE_DTW_WEIGHT='0.5'),

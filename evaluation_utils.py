@@ -225,6 +225,16 @@ class EvaluationSession:
         self.device = torch.device('cpu' if str(device).startswith('cuda') and not torch.cuda.is_available()
                                    else ('cuda' if torch.cuda.is_available() else 'cpu') if device == 'auto' else device)
         self.model, self._text_encoder, self.config, self.saved = load_evaluation_checkpoint(self.checkpoint, self.device)
+        if self.config.additional_datasets:
+            extra = []
+            for value in self.config.additional_datasets.split(','):
+                source = Path(value.strip()).expanduser()
+                if not source.is_dir():
+                    source = self.dataset_path.parent / source.name
+                if not source.is_dir():
+                    raise FileNotFoundError(f'Checkpoint additional dataset unavailable: {value}')
+                extra.append(str(source.resolve()))
+            self.config = replace(self.config, additional_datasets=','.join(extra))
         self.crop_override = crop_override
         if crop_override is not None:
             self.config = replace(self.config, crop=crop_override)
@@ -252,7 +262,7 @@ class EvaluationSession:
         # Pair view is a catalog only. Its generated groups/splits are NEVER used.
         self.pairs, self.excluded_pairs, self.unknown_labels = [], 0, {}
         self.pair_source = (('folders' if self.view.source_layout == 'book_lines' else
-                             'lines' if self.view.source_layout in {'book_named', 'book_flat'} else 'dataset')
+                             'lines' if self.view.source_layout in {'book_named', 'book_flat', 'multi_book'} else 'dataset')
                             if pair_source == 'auto' else pair_source)
         self.line_aliases, self.folder_summary = {}, {}
         if self.pair_source == 'folders':
@@ -263,7 +273,7 @@ class EvaluationSession:
             self.excluded_pairs = self.folder_summary['excluded_aligned_pairs']
             catalog_records = []
         elif self.pair_source == 'lines':
-            if self.view.source_layout not in {'book_named', 'book_flat'}:
+            if self.view.source_layout not in {'book_named', 'book_flat', 'multi_book'}:
                 raise ValueError('Line-only pair catalog requires a named/flat book dataset')
             catalog_records = []
             if construct_negatives and split in {'val', 'test'}:
@@ -399,6 +409,8 @@ class EvaluationSession:
                           Attention_mode=c.attention_mode, Attention_radius=c.attention_radius,
                           Positional_encoding=c.positional_encoding,
                           Alignment_embedding=c.alignment_embedding, Fusion_mode=c.fusion_mode,
+                          Preprocessing_mode=c.preprocessing_mode,
+                          Preserve_aspect_ratio=c.preserve_aspect_ratio,
                           Window_width=c.window_width, Window_stride=c.window_stride,
                           Image_size='original cropped size' if c.original_image_size else f'{c.image_height}x{c.image_width}',
                           RTL=c.rtl,
@@ -447,12 +459,13 @@ class EvaluationSession:
                                                 augment=False, binarize=c.binarize,
                                                 preserve_aspect_ratio=c.preserve_aspect_ratio,
                                                 original_image_size=c.original_image_size,
-                                                window_width=c.window_width if c.variable_length_windows else None,
-                                                window_stride=c.window_stride if c.variable_length_windows else None,
+                                                window_width=c.window_width if c.variable_length_windows or c.alignment_loss == 'soft_drop_dtw' else None,
+                                                window_stride=c.window_stride if c.variable_length_windows or c.alignment_loss == 'soft_drop_dtw' else None,
                                                 foreground_threshold=c.space_foreground_threshold)
             with torch.no_grad():
                 output = self.model([tensor.to(self.device)] if c.variable_length_windows else tensor[None].to(self.device),
-                                    space_confidence=[geometry['space_confidence']] if c.variable_length_windows else None,
+                                    space_confidence=[geometry['space_confidence']] if geometry['space_confidence'] is not None else None,
+                                    font_ink_pixels=[geometry['font_ink_pixels']] if geometry['font_ink_pixels'] is not None else None,
                                     return_attention=diagnostics, return_layer_features=diagnostics)
             valid = output['token_valid'][0]
             features = {name: output[name][0][valid].detach().float().cpu()
@@ -2032,8 +2045,8 @@ def save_pair_artifacts(session, result, directory):
                                         c.crop, record.get('bbox'), False, c.binarize,
                                         preserve_aspect_ratio=c.preserve_aspect_ratio,
                                         original_image_size=c.original_image_size,
-                                        window_width=c.window_width if c.variable_length_windows else None,
-                                        window_stride=c.window_stride if c.variable_length_windows else None,
+                                        window_width=c.window_width if c.variable_length_windows or c.alignment_loss == 'soft_drop_dtw' else None,
+                                        window_stride=c.window_stride if c.variable_length_windows or c.alignment_loss == 'soft_drop_dtw' else None,
                                         foreground_threshold=c.space_foreground_threshold)
         prepared.save(directory / f'line_{name}_model_input.png')
     rows = []

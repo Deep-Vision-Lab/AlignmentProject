@@ -836,8 +836,8 @@ def evaluate_pair(checkpoint,paths,output,device='cpu',representation=None,crop_
                                        crop_override or config.crop,bbox=line_bboxes[side],binarize=config.binarize,
                                        preserve_aspect_ratio=config.preserve_aspect_ratio,
                                        original_image_size=config.original_image_size,
-                                       window_width=config.window_width if config.variable_length_windows else None,
-                                       window_stride=config.window_stride if config.variable_length_windows else None,
+                                       window_width=config.window_width if config.variable_length_windows or config.alignment_loss == 'soft_drop_dtw' else None,
+                                       window_stride=config.window_stride if config.variable_length_windows or config.alignment_loss == 'soft_drop_dtw' else None,
                                        foreground_threshold=config.space_foreground_threshold)
         with Image.open(path) as source: original=source.convert('RGB')
         originals.append(original)
@@ -845,7 +845,8 @@ def evaluate_pair(checkpoint,paths,output,device='cpu',representation=None,crop_
         image.save(output/f'line_{"ab"[side]}_model_input.png')
         with torch.no_grad():
             bundle=model([tensor.to(device)] if config.variable_length_windows else tensor[None].to(device),
-                         space_confidence=[geo['space_confidence']] if config.variable_length_windows else None)
+                         space_confidence=[geo['space_confidence']] if geo['space_confidence'] is not None else None,
+                         font_ink_pixels=[geo['font_ink_pixels']] if geo['font_ink_pixels'] is not None else None)
         valid=bundle['token_valid'][0]
         validity.append(valid.cpu().numpy())
         full_physical.append(bundle['physical_window_indices'][0].cpu().numpy())

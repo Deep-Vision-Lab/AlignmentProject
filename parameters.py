@@ -5,6 +5,8 @@ from dataclasses import dataclass
 @dataclass
 class Config:
     dataset_type: str = 'auto'
+    additional_datasets: str = ''  # comma-separated extra line-dataset roots; saved for exact split replay
+    preprocessing_mode: str = 'legacy'  # legacy replays old flags; p0 fixed, p1 original, p2 fixed-height
     image_height: int = 128
     image_width: int = 1024
     preserve_aspect_ratio: bool = False
@@ -45,6 +47,8 @@ class Config:
     attention_radius: int = 4
     positional_encoding: str = 'legacy'  # old bool setting; none, absolute, relative_bias
     relative_bias_max_distance: int = 128
+    learnable_residual_gates: bool = False
+    residual_gate_init: float = .1
     alignment_embedding: str = 'fused'  # fused, context, or projected character
     character_projection_dim: int = 96
     font_projection_dim: int = 32
@@ -53,6 +57,9 @@ class Config:
     adversarial_font_weight: float = 0.0
     normal_font_level: str = 'line'
     adversarial_font_level: str = 'window'
+    adversarial_font_pooling: str = 'window'  # window or masked sequence GRU
+    adversarial_gru_hidden_dim: int = 128
+    adversarial_gru_layers: int = 2
     font_pooling: str = 'mean'
     embedding_dim: int = 128
     local_dropout: float = .10
@@ -136,8 +143,26 @@ class Config:
     checkpoint_selection: str = 'validation_loss'  # or cross_font_dice with reviewed masks
 
 
+def resolve_preprocessing_mode(config):
+    """Resolve explicit geometry without reinterpreting older checkpoints."""
+    from dataclasses import replace
+    mode = config.preprocessing_mode
+    if mode == 'legacy':
+        return config
+    if mode not in {'p0', 'p1', 'p2'}:
+        raise ValueError('preprocessing_mode must be legacy, p0, p1 or p2')
+    variable = mode in {'p1', 'p2'}
+    return replace(config, preserve_aspect_ratio=variable,
+                   variable_width_images=variable, variable_length_windows=variable,
+                   original_image_size=mode == 'p1')
+
+
 def validate_objective(config):
     import math
+    if config.preprocessing_mode not in {'legacy', 'p0', 'p1', 'p2'}:
+        raise ValueError('preprocessing_mode must be legacy, p0, p1 or p2')
+    if config.preprocessing_mode != 'legacy' and resolve_preprocessing_mode(config) != config:
+        raise ValueError('Preprocessing mode must be resolved before validation')
     if (config.font_loss_weight < 0 or not math.isfinite(config.font_loss_weight)
             or config.font_grl_lambda < 0 or not math.isfinite(config.font_grl_lambda)
             or config.font_grl_schedule not in {'constant', 'linear', 'dann'}
@@ -153,6 +178,7 @@ def validate_objective(config):
         raise ValueError('Invalid font-adversarial configuration')
     if (config.attention_mode not in {'global', 'local'} or config.attention_radius < 1
             or config.relative_bias_max_distance < config.attention_radius
+            or not math.isfinite(config.residual_gate_init) or config.residual_gate_init < 0
             or config.positional_encoding not in {'legacy', 'none', 'absolute', 'relative_bias'}
             or config.positional_encoding != 'legacy' and config.use_positional_encoding
             or config.alignment_embedding not in {'fused', 'context', 'character'}
@@ -162,10 +188,15 @@ def validate_objective(config):
             or config.disentangled_font_mode not in {'disabled', 'normal', 'adversarial', 'both'}
             or config.normal_font_level not in {'line', 'window'}
             or config.adversarial_font_level not in {'line', 'window'}
+            or config.adversarial_font_pooling not in {'window', 'gru'}
+            or config.adversarial_gru_hidden_dim < 1 or config.adversarial_gru_layers < 1
             or config.font_pooling != 'mean'
             or any(not math.isfinite(x) or x < 0 for x in
                    (config.normal_font_weight, config.adversarial_font_weight))):
         raise ValueError('Invalid disentangled projection or font-head configuration')
+    if config.adversarial_font_pooling == 'gru' and (config.adversarial_font_level != 'line' or
+            config.disentangled_font_mode not in {'adversarial', 'both'}):
+        raise ValueError('GRU pooling requires an active line-level adversarial font head')
     disentangled = config.alignment_embedding == 'character'
     if disentangled:
         if config.font_adversarial or config.local_positive_dtw_weight:
