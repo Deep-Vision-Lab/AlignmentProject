@@ -6,6 +6,11 @@ Weights
 Pretrained
 
 # Settings caches
+.DS_Store
+.pytest_cache/
+.matplotlib/
+.ipynb_checkpoints/
+*.py[cod]
 wandb
 __pycache__
 .jax_cache/

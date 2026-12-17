@@ -1,31 +1,45 @@
 # AlignmentProject — simple alignment core
 
-**A–B false-positive reduction:** [new results and trade-offs](docs/ab_false_positive_reduction.md).
+**A–B false-positive reduction:** [new results and trade-offs](docs/evaluation/ab_false_positive_reduction.md).
 On the same 300 presumed negatives, false detections fell from 71 to 31 (23.67% → 10.33%);
 mask IoU changed from 73.21% to 71.93% and recall from 89.68% to 85.84%.
 An additional 300 negatives produced 20 false detections (6.67%); the combined estimate is 51/600 (8.50%).
 Only A–B uses the new confidence rule; A–C/B–C retain their base settings. Weights are unchanged.
 
-**Baseline A–B evaluation on 600 pairs (before the confidence update):** [updated model evaluation notebook](notebooks/model_evaluation.ipynb)
-and [new results](docs/ab_300_evaluation.md). The 300 aligned pairs include training/validation
+**Baseline A–B evaluation on 600 pairs (before the confidence update):** [updated model evaluation notebook](Archive/evaluation_pre_reorganization_20261208/model_evaluation.ipynb)
+and [new results](docs/evaluation/ab_300_evaluation.md). The 300 aligned pairs include training/validation
 images; the 300 presumed negatives use saved-test A–B lines. IoU is 73.21%, foreground
 precision 75.73%, recall 89.68%, and presumed-negative FPR 71/300 (23.67%). A separate
 held-out positive subset is reported. Weights and matching settings are unchanged.
 
-**9 November image-only word evaluation:** [A–B, A–C, B–C metrics and supplied cases](docs/word_alignment_evaluation.md).
+**9 November image-only word evaluation:** [A–B, A–C, B–C metrics and supplied cases](docs/evaluation/word_alignment_evaluation.md).
 The optional-space checkpoint was trained on all three books. Both real–real notebooks
 use whole-word verification for short masks and retain reliable long visual
 passages. That report's original three-book cohort has 15% test FPR. Reopen the
 notebooks from disk before restarting their kernels to load the edited cells.
 
-**Synthetic–real evaluation without training:** [new notebook](notebooks/synthetic_real_evaluation.ipynb)
+**Synthetic–real evaluation without training:** [new notebook](Archive/evaluation_pre_reorganization_20261208/synthetic_real_evaluation.ipynb)
 renders Arabic with `arabic_reshaper` and tests the frozen checkpoint on A, B and C.
-See [the experiment and results](docs/synthetic_real_evaluation.md).
+See [the experiment and results](docs/evaluation/synthetic_real_evaluation.md).
 
 A standalone PyTorch pipeline for weakly supervised Arabic manuscript alignment.
 This refactor lives on `refactor/simple-alignment-core`; historical implementations
 remain available in Git. It starts **new experiments**, not silent migrations of
 old checkpoints, optimizer states, or held-out populations.
+
+## Project folders
+
+| Location | Purpose |
+| --- | --- |
+| Root Python modules | Training, model, dataset, losses, and alignment runtime |
+| [scripts/](scripts/README.md) | Data, training, and evaluation commands |
+| [notebooks/](notebooks/README.md) | Per-run evaluation and comparison notebooks |
+| [docs/](docs/README.md) | Architecture, data, training, experiments, and evaluation documentation |
+| `configs/` | Reproducible experiment and split configuration |
+| `tests/` | Regression and unit tests |
+| `DataSet/`, `Fonts/`, `Weights/` | Local data, rendering fonts, and trained checkpoints |
+| [Archive/](Archive/evaluation_pre_reorganization_20261208/README.md) | Historical evaluation snapshots |
+| `out/` | Generated previews and execution logs |
 
 ## Read the pipeline
 
@@ -73,7 +87,7 @@ The current default objective is positive DTW only: SIGReg and negative margin
 weights are zero. Set `--negative-dtw-weight` above zero to generate corrupted
 complete transcripts for the SAME image and add a differentiable sequence-ranking
 margin. Zero disables both generation and alignment. No image–image loss is added.
-See [training/evaluation controls and measured diagnostics](docs/ALIGNMENT_IMPROVEMENTS.md)
+See [training/evaluation controls and measured diagnostics](docs/training/ALIGNMENT_IMPROVEMENTS.md)
 for reproducible negatives, the separate CTC experiment, checkpoint semantics,
 padding, exact SLURM commands, and notebook comparisons.
 
@@ -85,7 +99,7 @@ tatweel from **DTW supervision**, not from stored transcripts. With `space_mode=
 internal word boundaries become space tokens that can occupy zero, one, or several
 windows. Both real–real evaluation notebooks now use
 `Weights/real_abc_balanced_optional_space_20261108/checkpoint_best.pt`.
-See [optional-space evaluation](docs/optional_space_evaluation.md) for the recurrence,
+See [optional-space evaluation](docs/evaluation/optional_space_evaluation.md) for the recurrence,
 checkpoint provenance, and training/evaluation parity checks. The codebook retains
 the seed-1234 Unicode mapping and normalized fixed-LayerNorm directions. Space has
 a valid vector; PAD is zero. Vectors are approximately, not exactly, orthogonal.
@@ -204,7 +218,7 @@ For automatic evaluation-parameter tuning, run
 `python scripts/eval/tune_matching.py --n-trials 200`. It searches a frozen
 checkpoint's matcher on its saved validation split, maximizes mean mask IoU across
 A/B on mask-positive pairs, and saves resumable trials and ready-to-use best
-settings. See [the search ranges, objective, and commands](docs/matching_parameter_search.md).
+settings. See [the search ranges, objective, and commands](docs/evaluation/matching_parameter_search.md).
 
 `notebooks/model_evaluation.ipynb` ends with Phase 1 representation diagnostics.
 Run the notebook's checkpoint setup, session, and matching-settings cells, then
@@ -257,7 +271,7 @@ Use `tune` with the same options for the validation-only search, or
 `bash scripts/eval/tune_masks.sh --data-policy folder_masks --job-name mask_optuna_balanced --resume` on BGU.
 The strict reviewed-manifest workflow remains available with
 `--data-policy reviewed --split-manifest FILE`. See
-[quantitative mask evaluation](docs/quantitative_mask_evaluation.md) for outputs
+[quantitative mask evaluation](docs/evaluation/quantitative_mask_evaluation.md) for outputs
 and the separate frozen final-test step.
 
 ```bash
@@ -298,7 +312,7 @@ normalization and an absolute cosine eligibility gate. It requires
 `local_repeat_dtw`; letter verification is disabled. Initial settings are
 `--window-match-temperature 0.10 --window-match-min-cosine 0.50
 --window-match-reward-offset 0.0`. See [usage, decoder flow, diagnostics and
-metric definitions](docs/bidirectional_window.md). Each mode requires separate
+metric definitions](docs/architecture/bidirectional_window.md). Each mode requires separate
 validation tuning; rewards are not calibrated probabilities.
 
 Inspect `cosine_heatmap.png` (fixed −1…1 scale), `alignment_scores_heatmap.png`

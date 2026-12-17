@@ -1,6 +1,6 @@
 """Tune a frozen checkpoint's image matcher for mean mask IoU.
 
-Run from the repository root; see docs/matching_parameter_search.md. Defaults to
+Run from the repository root; see docs/evaluation/matching_parameter_search.md. Defaults to
 validation. Explicit training-split calibration is available when validation
 masks are unavailable. Never trains, modifies weights, or tunes on test.
 """

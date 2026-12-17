@@ -351,7 +351,7 @@ def parser():
     p.add_argument('command',choices=('prepare','tune','test','export'))
     p.add_argument('--checkpoint',default='Weights/real_abc_balanced_optional_space_20261108/checkpoint_best.pt')
     p.add_argument('--dataset',default='DataSet/ArabicData')
-    p.add_argument('--split-manifest',help='Reviewed JSON pair list, schema in docs/quantitative_mask_evaluation.md')
+    p.add_argument('--split-manifest',help='Reviewed JSON pair list, schema in docs/evaluation/quantitative_mask_evaluation.md')
     p.add_argument('--data-policy',choices=('auto','folder_masks','reviewed'),default='auto',
         help='auto uses alignedPairs/Unalignedlines folder masks for ArabicData, or reviewed labels when a manifest is supplied')
     p.add_argument('--negative-count',type=negative_pair_count,default='all',metavar='all|N',
