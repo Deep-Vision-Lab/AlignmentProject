@@ -35,6 +35,9 @@ TrainResults/
 !Results/
 Results/*
 !Results/Evaluation/
+Results/Evaluation/arabicdata_reviewed_*/
+Results/Evaluation/text_t[12]_dct_*/
+Results/Evaluation/preproc_p2_g1_depth1_v2_*_direct_cosine/
 
 # Expanded historical evaluation results are kept locally; the compressed
 # recoverable archive is versioned with Git LFS.

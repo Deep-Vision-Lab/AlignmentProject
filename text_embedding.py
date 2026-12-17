@@ -1,10 +1,11 @@
-"""Frozen deterministic character directions; approximately, not exactly, orthogonal.
+"""Legacy seeded-random and experimental fixed-DCT character embeddings.
 
-Unicode index mapping and seeded Gaussian codebook match the former character
-encoder. Fixed LayerNorm followed by L2 reproduces the directions used by DTW.
+The legacy class keeps its historical mapping and LayerNorm behavior. The DCT
+class supplies orthogonal fixed directions for a declared Arabic inventory.
 Space is index 0, padding index 1; neither is an unknown-character token.
 """
 import unicodedata
+import math
 from pathlib import Path
 
 import torch
@@ -13,6 +14,19 @@ from torch.nn import functional as F
 
 
 ARABIC_LETTERS = 'ءآأؤإئابتثجحخدذرزسشصضطظعغفقكلمنهويىة'
+
+
+def dct_character_basis(embedding_dim=96, inventory=ARABIC_LETTERS):
+    """Orthonormal DCT-II columns for the fixed Arabic inventory and space."""
+    alphabet = tuple(dict.fromkeys(' ' + inventory))
+    if len(alphabet) > embedding_dim or len(alphabet) < 2:
+        raise ValueError('DCT character inventory must fit the embedding dimension')
+    positions = torch.arange(embedding_dim, dtype=torch.float64)[:, None]
+    frequencies = torch.arange(len(alphabet), dtype=torch.float64)[None, :]
+    basis = torch.cos(math.pi * (positions + .5) * frequencies / embedding_dim)
+    basis[:, 0] *= math.sqrt(1 / embedding_dim)
+    basis[:, 1:] *= math.sqrt(2 / embedding_dim)
+    return alphabet, basis.float()
 
 
 def clean_letters(text):
@@ -117,3 +131,38 @@ class OrthogonalCharEmbedding(nn.Module):
             return self.encode(value)
         vectors = self.embedding(value)
         return F.normalize(F.layer_norm(vectors, (self.embedding_dim,)), dim=-1)
+
+
+class DCTCharEmbedding(OrthogonalCharEmbedding):
+    """Fixed exact-orthogonal Arabic/space codebook; PAD is a zero vector."""
+
+    def __init__(self, embedding_dim=96, vocab_size=4096, seed=1234,
+                 inventory=ARABIC_LETTERS):
+        super().__init__(embedding_dim, vocab_size, seed)
+        self.alphabet, basis = dct_character_basis(embedding_dim, inventory)
+        self._supported = set(self.alphabet)
+        weights = torch.zeros(vocab_size, embedding_dim)
+        indices = [super(DCTCharEmbedding, self).char_to_index(c) for c in self.alphabet]
+        if len(set(indices)) != len(indices):
+            raise ValueError('DCT alphabet has colliding vocabulary indices')
+        weights[indices] = basis.T
+        self.embedding = nn.Embedding.from_pretrained(weights, freeze=True,
+                                                    padding_idx=self.PAD_TOKEN_IDX)
+
+    def char_to_index(self, char):
+        if char not in self._supported:
+            raise ValueError(f'Character {char!r} is outside fixed DCT inventory')
+        return super().char_to_index(char)
+
+    def forward(self, value):
+        if isinstance(value, str):
+            return self.encode(value)
+        return self.embedding(value)
+
+
+def build_text_embedding(config):
+    dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
+    if getattr(config, 'text_embedding_mode', 'random') == 'dct':
+        return DCTCharEmbedding(dim, config.text_vocab_size, config.text_embedding_seed,
+                                config.alphabet_inventory or ARABIC_LETTERS)
+    return OrthogonalCharEmbedding(dim, config.text_vocab_size, config.text_embedding_seed)

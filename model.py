@@ -85,7 +85,8 @@ class AlignmentModel(nn.Module):
                  font_blank_confidence=.8, font_min_ink_pixels=8,
                  font_pooling='mean', learnable_residual_gates=False,
                  residual_gate_init=.1, adversarial_font_pooling='window',
-                 adversarial_gru_hidden_dim=128, adversarial_gru_layers=2):
+                 adversarial_gru_hidden_dim=128, adversarial_gru_layers=2,
+                 character_subspace_mode='none', character_inventory=''):
         super().__init__()
         self.window_width, self.stride, self.rtl = window_width, stride, rtl
         self.variable_length_windows = variable_length_windows
@@ -118,6 +119,16 @@ class AlignmentModel(nn.Module):
         self.fusion_norm = nn.LayerNorm(embedding_dim) if fusion_mode != 'none' else None
         self.character_projection = (nn.Linear(self.transformer.dim, character_projection_dim)
                                      if alignment_embedding == 'character' else None)
+        self.character_subspace_mode = character_subspace_mode
+        if character_subspace_mode == 'dct':
+            if self.character_projection is None:
+                raise ValueError('DCT subspace requires a character projection')
+            from text_embedding import ARABIC_LETTERS, dct_character_basis
+            _, basis = dct_character_basis(character_projection_dim,
+                                           character_inventory or ARABIC_LETTERS)
+            self.register_buffer('character_subspace_basis', basis)
+        elif character_subspace_mode != 'none':
+            raise ValueError('Unknown character subspace mode')
         self.font_projection = (nn.Linear(self.transformer.dim, font_projection_dim)
                                 if alignment_embedding == 'character' else None)
         if self.font_projection is not None and disentangled_font_mode not in {'normal', 'both'}:
@@ -253,6 +264,10 @@ class AlignmentModel(nn.Module):
                    if self.alignment_embedding in {'context', 'character'} else context_pre_l2)
         character_pre_l2 = (self.character_projection(context_pre_l2)
                             if self.character_projection is not None else None)
+        if character_pre_l2 is not None and self.character_subspace_mode == 'dct':
+            basis = self.character_subspace_basis
+            # Mathematically orthogonal projector onto the fixed text span.
+            character_pre_l2 = (character_pre_l2.float() @ basis) @ basis.T
         character = F.normalize(character_pre_l2.float(), dim=-1) if character_pre_l2 is not None else None
         font = self.font_projection(context_pre_l2) if self.font_projection is not None else None
         if self.fusion is None:

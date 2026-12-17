@@ -528,10 +528,8 @@ class EvaluationSession:
 
 
 def load_inference_text_encoder(saved, config, device):
-    from text_embedding import OrthogonalCharEmbedding
-    text_dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
-    text = OrthogonalCharEmbedding(text_dim, config.text_vocab_size,
-                                   config.text_embedding_seed).to(device)
+    from text_embedding import build_text_embedding
+    text = build_text_embedding(config).to(device)
     text.load_state_dict(saved['text_embedding'], strict=True)
     text.letter_evidence_prior = saved.get('letter_evidence_prior')
     return text.eval()

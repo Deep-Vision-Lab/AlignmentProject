@@ -4,6 +4,7 @@ set -euo pipefail
 variant="${1:?Usage: RUN_NAME=unique bash $0 G0|G1|G2|G3 1|3|5}"
 depth="${2:?Specify Transformer depth 1, 3 or 5}"
 [[ "$variant" =~ ^G[0-3]$ && "$depth" =~ ^(1|3|5)$ ]] || { echo 'Expected G0-G3 and depth 1, 3 or 5' >&2; exit 2; }
+shift 2
 [[ -n "${RUN_NAME:-}" ]] || { echo 'Set a unique RUN_NAME' >&2; exit 2; }
 case "$(git branch --show-current)" in
     gated-residual-gru-adversarial|aspect-ratio-preserving-preprocessing) ;;
@@ -103,4 +104,4 @@ fi
 echo "Snapshot: $snapshot"
 echo "Checkpoint directory: $output_root/$RUN_NAME"
 bash scripts/train/run_disentangled_ablation.sh E7 \
-    "${gates[@]}" "${pool[@]}" "${dataset_flags[@]}"
+    "${gates[@]}" "${pool[@]}" "${dataset_flags[@]}" "$@"

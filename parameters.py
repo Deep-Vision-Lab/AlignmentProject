@@ -69,6 +69,8 @@ class Config:
     rtl: bool = True
     text_embedding_seed: int = 1234
     text_vocab_size: int = 4096
+    text_embedding_mode: str = 'random'  # random preserves legacy checkpoints; dct is fixed orthogonal
+    character_subspace_mode: str = 'none'  # dct restricts the visual character vectors
     positive_dtw_weight: float = 1.0
     negative_dtw_weight: float = 0.0
     enable_negative_samples: bool = True  # legacy weight/type settings still decide whether generation is active
@@ -194,6 +196,15 @@ def validate_objective(config):
             or any(not math.isfinite(x) or x < 0 for x in
                    (config.normal_font_weight, config.adversarial_font_weight))):
         raise ValueError('Invalid disentangled projection or font-head configuration')
+    if config.text_embedding_mode not in {'random', 'dct'} or config.character_subspace_mode not in {'none', 'dct'}:
+        raise ValueError('Invalid text embedding or character subspace mode')
+    if config.text_embedding_mode == 'dct':
+        from text_embedding import ARABIC_LETTERS, dct_character_basis
+        dct_character_basis(config.character_projection_dim if config.alignment_embedding == 'character'
+                            else config.embedding_dim, config.alphabet_inventory or ARABIC_LETTERS)
+    if config.character_subspace_mode == 'dct' and (config.alignment_embedding != 'character' or
+                                                      config.text_embedding_mode != 'dct'):
+        raise ValueError('DCT character subspace requires character alignment and DCT text embeddings')
     if config.adversarial_font_pooling == 'gru' and (config.adversarial_font_level != 'line' or
             config.disentangled_font_mode not in {'adversarial', 'both'}):
         raise ValueError('GRU pooling requires an active line-level adversarial font head')

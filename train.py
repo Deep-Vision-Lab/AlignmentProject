@@ -29,7 +29,7 @@ from cnn_encoder import simple_cnn_channels
 from losses import compute_loss, resolved_negative_targets
 from model import AlignmentModel, validate_fusion_config
 from parameters import Config, validate_objective, negatives_enabled, resolve_preprocessing_mode
-from text_embedding import OrthogonalCharEmbedding
+from text_embedding import build_text_embedding
 from text_embedding import ARABIC_LETTERS, clean_letters, fit_letter_prior
 
 
@@ -59,6 +59,8 @@ def build_model(config, initialize=True):
                           residual_gate_init=config.residual_gate_init,
                           alignment_embedding=config.alignment_embedding,
                           character_projection_dim=config.character_projection_dim,
+                          character_subspace_mode=config.character_subspace_mode,
+                          character_inventory=config.alphabet_inventory,
                           font_projection_dim=config.font_projection_dim,
                           disentangled_font_mode=config.disentangled_font_mode,
                           normal_font_level=config.normal_font_level,
@@ -895,7 +897,7 @@ def load_checkpoint(path,device='cpu', *, load_text=True):
     text = None
     if load_text:
         text_dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
-        text = OrthogonalCharEmbedding(text_dim,config.text_vocab_size,config.text_embedding_seed).to(device)
+        text = build_text_embedding(config).to(device)
         text.load_state_dict(saved['text_embedding'],strict=True)
         text.letter_evidence_prior = saved.get('letter_evidence_prior')
     if hashlib.sha256(json.dumps(saved['split_ids'],sort_keys=True).encode()).hexdigest() != saved['split_manifest_sha256']:
@@ -1373,7 +1375,7 @@ def main(argv=None, epoch_callback=None):
     else:
         model = build_model(config).to(device)
         text_dim = config.character_projection_dim if config.alignment_embedding == 'character' else config.embedding_dim
-        text = OrthogonalCharEmbedding(text_dim,config.text_vocab_size,config.text_embedding_seed).to(device)
+        text = build_text_embedding(config).to(device)
     model_parameter_count = sum(parameter.numel() for parameter in model.parameters())
     if args.resume and books is None and not config.additional_datasets:
         books = tuple(saved['selected_books']) if saved.get('selected_books') else None
@@ -1411,6 +1413,10 @@ def main(argv=None, epoch_callback=None):
         text.letter_evidence_prior = fit_letter_prior(
             train_loader.dataset.records, config.alphabet_inventory,
             include_spaces=config.space_mode == 'optional')
+        if config.text_embedding_mode == 'dct':
+            unsupported = set(text.letter_evidence_prior['vocabulary']) - set(text.alphabet)
+            if unsupported:
+                raise ValueError(f'Training alphabet outside fixed DCT inventory: {sorted(unsupported)}')
         text.letter_evidence_prior['train_ids_sha256'] = hashlib.sha256(
             json.dumps(split_ids['train'], sort_keys=True).encode()).hexdigest()
     k, uniform_nll, target_min, target_max = resolved_negative_targets(config, text)
