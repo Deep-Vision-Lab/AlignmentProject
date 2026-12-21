@@ -28,7 +28,7 @@ class TransformerEncoder(nn.Module):
     def __init__(self, preset='tiny', embedding_dim=None, use_positional_encoding=False, dropout=0.,
                  layers=0, heads=0, attention_mode='global', attention_radius=4,
                  positional_encoding='legacy', relative_bias_max_distance=128,
-                 learnable_residual_gates=False, residual_gate_init=.1):
+                 learnable_residual_gates=False, residual_gate_init=.1, feedforward_dim=0):
         super().__init__()
         if preset not in PRESETS:
             raise ValueError(f'Unknown Transformer preset: {preset}')
@@ -40,6 +40,7 @@ class TransformerEncoder(nn.Module):
         self.dim = dim if embedding_dim is None else embedding_dim
         if self.dim % heads:
             raise ValueError('embedding_dim must be divisible by attention heads')
+        mlp = feedforward_dim or mlp  # 0 keeps the preset width
         self.heads, self.feedforward_dim = heads, mlp
         if attention_mode not in {'global', 'local'} or attention_radius < 1:
             raise ValueError('attention_mode must be global or local with positive radius')

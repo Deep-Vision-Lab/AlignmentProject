@@ -2,6 +2,7 @@
 torch==2.4.0
 torchvision==0.19.0
 torchmetrics==0.10.3
+tokenizers>=0.20,<0.24  # spatial_bpe
 tqdm
 
 # --- JAX (CUDA 12) ---

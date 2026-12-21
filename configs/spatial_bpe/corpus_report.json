@@ -1,0 +1,385 @@
+{
+ "codebook": {
+  "shape": [
+   126,
+   128
+  ],
+  "max_norm_error": 2.853428426874416e-08,
+  "max_cross_cosine": 2.4269284359945686e-08,
+  "centered_rank": 125
+ },
+ "text": {
+  "train/ArabicData2:P3475": {
+   "lines": 441,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    22.0,
+    27.0,
+    36.0
+   ],
+   "max_tokens": 49,
+   "letters_per_token": 1.473,
+   "same_tokens_without_spaces": 0.9519
+  },
+  "train/ArabicData2:P400": {
+   "lines": 334,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    23.65,
+    31.0,
+    38.35
+   ],
+   "max_tokens": 45,
+   "letters_per_token": 1.469,
+   "same_tokens_without_spaces": 0.9458
+  },
+  "train/ArabicData:BookA": {
+   "lines": 1107,
+   "empty": 1,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    17.0,
+    22.0,
+    27.0
+   ],
+   "max_tokens": 33,
+   "letters_per_token": 1.574,
+   "same_tokens_without_spaces": 0.9609
+  },
+  "train/ArabicData:BookB": {
+   "lines": 1107,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    20.0,
+    25.0,
+    30.0
+   ],
+   "max_tokens": 38,
+   "letters_per_token": 1.566,
+   "same_tokens_without_spaces": 0.9389
+  },
+  "train/ArabicData:BookC": {
+   "lines": 1107,
+   "empty": 1,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    11.0,
+    16.0,
+    21.0
+   ],
+   "max_tokens": 27,
+   "letters_per_token": 1.556,
+   "same_tokens_without_spaces": 1.0
+  },
+  "val/ArabicData2:P3475": {
+   "lines": 55,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    23.0,
+    28.0,
+    33.0
+   ],
+   "max_tokens": 34,
+   "letters_per_token": 1.485,
+   "same_tokens_without_spaces": 0.9446
+  },
+  "val/ArabicData2:P400": {
+   "lines": 56,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    21.75,
+    32.0,
+    56.5
+   ],
+   "max_tokens": 60,
+   "letters_per_token": 1.497,
+   "same_tokens_without_spaces": 0.9541
+  },
+  "val/ArabicData:BookA": {
+   "lines": 182,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    17.0,
+    22.0,
+    27.0
+   ],
+   "max_tokens": 30,
+   "letters_per_token": 1.55,
+   "same_tokens_without_spaces": 0.9596
+  },
+  "val/ArabicData:BookB": {
+   "lines": 182,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    20.0,
+    26.0,
+    30.0
+   ],
+   "max_tokens": 32,
+   "letters_per_token": 1.525,
+   "same_tokens_without_spaces": 0.9428
+  },
+  "val/ArabicData:BookC": {
+   "lines": 182,
+   "empty": 1,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    12.0,
+    17.0,
+    22.0
+   ],
+   "max_tokens": 27,
+   "letters_per_token": 1.553,
+   "same_tokens_without_spaces": 1.0
+  },
+  "test/ArabicData2:P3475": {
+   "lines": 38,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    19.5,
+    27.0,
+    33.45
+   ],
+   "max_tokens": 42,
+   "letters_per_token": 1.474,
+   "same_tokens_without_spaces": 0.9431
+  },
+  "test/ArabicData2:P400": {
+   "lines": 47,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    27.0,
+    30.0,
+    37.7
+   ],
+   "max_tokens": 43,
+   "letters_per_token": 1.457,
+   "same_tokens_without_spaces": 0.9305
+  },
+  "test/ArabicData:BookA": {
+   "lines": 141,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    16.0,
+    22.0,
+    26.0
+   ],
+   "max_tokens": 27,
+   "letters_per_token": 1.585,
+   "same_tokens_without_spaces": 0.9619
+  },
+  "test/ArabicData:BookB": {
+   "lines": 141,
+   "empty": 0,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    20.0,
+    25.0,
+    31.0
+   ],
+   "max_tokens": 33,
+   "letters_per_token": 1.55,
+   "same_tokens_without_spaces": 0.949
+  },
+  "test/ArabicData:BookC": {
+   "lines": 141,
+   "empty": 1,
+   "lines_with_unk": 0,
+   "tokens_per_line": [
+    12.0,
+    16.0,
+    21.0
+   ],
+   "max_tokens": 23,
+   "letters_per_token": 1.547,
+   "same_tokens_without_spaces": 1.0
+  }
+ },
+ "images": {
+  "ArabicData2:P3475": {
+   "lines": 60,
+   "blank_fraction": [
+    0.103,
+    0.154,
+    0.213
+   ],
+   "inked_positions_per_token": [
+    12.14,
+    16.056,
+    19.782
+   ],
+   "horizontal_stretch": [
+    0.596,
+    0.754,
+    1.027
+   ],
+   "vertical_scale": [
+    2.462,
+    3.048,
+    3.77
+   ],
+   "infeasible_fraction": {
+    "16": 0.5167,
+    "32": 0.0,
+    "64": 0.0,
+    "128": 0.0
+   },
+   "infeasible_without_blanks": {
+    "16": 0.8167,
+    "32": 0.0333,
+    "64": 0.0167,
+    "128": 0.0
+   }
+  },
+  "ArabicData2:P400": {
+   "lines": 60,
+   "blank_fraction": [
+    0.039,
+    0.088,
+    0.125
+   ],
+   "inked_positions_per_token": [
+    12.617,
+    14.92,
+    19.667
+   ],
+   "horizontal_stretch": [
+    0.873,
+    1.01,
+    1.176
+   ],
+   "vertical_scale": [
+    0.991,
+    1.133,
+    1.347
+   ],
+   "infeasible_fraction": {
+    "16": 0.4,
+    "32": 0.0,
+    "64": 0.0,
+    "128": 0.0
+   },
+   "infeasible_without_blanks": {
+    "16": 0.4833,
+    "32": 0.0,
+    "64": 0.0,
+    "128": 0.0
+   }
+  },
+  "ArabicData:BookA": {
+   "lines": 60,
+   "blank_fraction": [
+    0.0,
+    0.03,
+    0.051
+   ],
+   "inked_positions_per_token": [
+    19.195,
+    23.048,
+    30.118
+   ],
+   "horizontal_stretch": [
+    0.965,
+    1.177,
+    1.482
+   ],
+   "vertical_scale": [
+    0.508,
+    0.645,
+    0.786
+   ],
+   "infeasible_fraction": {
+    "16": 1.0,
+    "32": 0.0333,
+    "64": 0.0,
+    "128": 0.0
+   },
+   "infeasible_without_blanks": {
+    "16": 1.0,
+    "32": 0.0333,
+    "64": 0.0,
+    "128": 0.0
+   }
+  },
+  "ArabicData:BookB": {
+   "lines": 60,
+   "blank_fraction": [
+    0.015,
+    0.06,
+    0.1
+   ],
+   "inked_positions_per_token": [
+    16.3,
+    19.592,
+    23.935
+   ],
+   "horizontal_stretch": [
+    1.002,
+    1.29,
+    1.618
+   ],
+   "vertical_scale": [
+    0.398,
+    0.47,
+    0.605
+   ],
+   "infeasible_fraction": {
+    "16": 0.9833,
+    "32": 0.0,
+    "64": 0.0,
+    "128": 0.0
+   },
+   "infeasible_without_blanks": {
+    "16": 0.9833,
+    "32": 0.0,
+    "64": 0.0,
+    "128": 0.0
+   }
+  },
+  "ArabicData:BookC": {
+   "lines": 60,
+   "blank_fraction": [
+    0.136,
+    0.224,
+    0.366
+   ],
+   "inked_positions_per_token": [
+    17.333,
+    23.69,
+    31.737
+   ],
+   "horizontal_stretch": [
+    0.62,
+    0.692,
+    0.732
+   ],
+   "vertical_scale": [
+    0.46,
+    0.49,
+    0.552
+   ],
+   "infeasible_fraction": {
+    "16": 1.0,
+    "32": 0.25,
+    "64": 0.0,
+    "128": 0.0
+   },
+   "infeasible_without_blanks": {
+    "16": 1.0,
+    "32": 0.3667,
+    "64": 0.0,
+    "128": 0.0
+   }
+  }
+ }
+}
