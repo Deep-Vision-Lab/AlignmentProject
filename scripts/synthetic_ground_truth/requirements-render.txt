@@ -1,2 +1,4 @@
 uharfbuzz==0.57.0
 freetype-py==2.5.1
+fonttools>=4.50
+# numpy, opencv-python-headless, Pillow and matplotlib come from the project requirements.txt

@@ -1,44 +1,124 @@
 # Offline Arabic ground truth for Spatial BPE E0
 
-Run from the repository root with Python 3.10+ and the existing Spatial BPE environment. The original training and inference commands are unchanged. The synthetic trainer uses a single CPU or GPU.
+Synthetic lines whose token positions are known, so the encoder can be trained with cross entropy
+instead of searching for an alignment. The Spatial BPE architecture, tokenizer, codebook, DTW-style
+baseline (`spatial_bpe.train`) and image-to-image evaluation are not modified.
 
-## Use an existing archive
+| File | Purpose | Needs fonts and HarfBuzz |
+|---|---|---|
+| `fetch_fonts.sh` | Download the OFL fonts at a pinned commit | network |
+| `spacing.py` | Restore missing spaces of the Quran transcripts | no |
+| `render.py` | Shape and rasterize a whole line with pixel ownership | yes |
+| `labels.py` | Coordinate contract and soft targets | no |
+| `generate.py` | Build the dataset once | yes |
+| `verify.py` | Check every stored sample; optionally re-render it | only with `--font-dir` |
+| `visualize.py` | Inspection sheets | yes (Arabic captions) |
+| `train.py`, `train.sbatch` | Supervised training from files | no |
+| `test_offline.py` | Tests | font tests are skipped without them |
 
-Extract the archive in the project root. Its top-level directory is DataSet. Verification reads the stored PNG and NPZ files and checks the tokenizer, splits, coordinates and targets. No fonts or rendering packages are needed for these commands.
-
-```bash
-unzip -n synthetic_ground_truth.zip
-python -m scripts.synthetic_ground_truth.verify
-python -m scripts.synthetic_ground_truth.train --output Weights/synthetic_e0 --epochs 20 --batch-size 16
-```
-
-Use a fresh output directory. Add `--epochs 1 --max-batches 2 --batch-size 2` in place of the corresponding options for a short check. Train reads the verified manifest, grayscale images and saved column distributions only. The data loader has no rendering fallback. If files are changed, rerun verification. It replaces qa_report.json and preview.png. The rerendered field records whether the latest validation included fonts.
-
-The synthetic split uses about 5% of normalized training texts for internal validation, grouping all fonts and spacing variants by text hash. The split and standard Spatial BPE checkpoints are written to the output directory. Evaluate real-world generalization separately on the original held-out manuscripts.
-
-## Build once from local inputs
-
-Generation needs the project environment plus the packages in requirements-render.txt and local Arabic TTF fonts. Install the extra packages beforehand. The scripts make no network calls. Set FONT_DIR to the local directory containing the fonts. Use a new destination for each build.
+## Commands (from the repository root)
 
 ```bash
-FONT_DIR=/usr/share/fonts/truetype/noto
-fonts=("$FONT_DIR/NotoNaskhArabic-Regular.ttf" "$FONT_DIR/NotoKufiArabic-Regular.ttf" "$FONT_DIR/NotoSansArabic-Regular.ttf")
-python -m scripts.synthetic_ground_truth.generate --roots DataSet/ArabicData DataSet/ArabicData2 --fonts "${fonts[@]}" --workers 4
-python -m scripts.synthetic_ground_truth.verify --fonts "${fonts[@]}" --workers 4
+# 1. Generation dependencies and fonts
+pip install -r scripts/synthetic_ground_truth/requirements-render.txt
+bash scripts/synthetic_ground_truth/fetch_fonts.sh            # DataSet/synthetic_fonts
+# 2. Generate (never overwrites; use --output DIR for another build)
+python -m scripts.synthetic_ground_truth.generate --workers 8
+# 3. Verify every sample, including identical re-rendering
+python -m scripts.synthetic_ground_truth.verify --font-dir DataSet/synthetic_fonts --workers 8
+# 4. Inspect DataSet/synthetic_ground_truth/visualizations/index.html
+python -m scripts.synthetic_ground_truth.visualize --per-font 10 --workers 8
+# 5. Tests
+python -m pytest -q scripts/synthetic_ground_truth/test_offline.py tests/test_spatial_bpe_*.py
+# 6. Overfit 24 images
+python -m scripts.synthetic_ground_truth.train --output Weights/synthetic_overfit --overfit 24 \
+    --set epochs=60 batch_size=4 num_workers=0 learning_rate=0.001
+# 7. Smoke test
+python -m scripts.synthetic_ground_truth.train --output Weights/synthetic_smoke --max-batches 2 --set epochs=1
+# 8. Full training: one GPU, or two through SLURM
+python -m scripts.synthetic_ground_truth.train --output Weights/synthetic_ce_E0
+sbatch scripts/synthetic_ground_truth/train.sbatch
 ```
 
-Use only the available dataset roots. Alternatively replace --roots and its values with `--transcripts lines.jsonl`, using one UTF-8 object with id and text per line. Supply every available split to check duplicate text against validation and test. Only training IDs from configs/splits/spatial_bpe_combined.json are eligible. Missing sources are counted in dataset.json. Cross-split text checks cover supplied transcripts only. For another destination use --output on generate and --data on verify and train.
+A dataset copied from another machine only needs step 3 without `--font-dir`. Training refuses a
+dataset whose `qa_report.json` is missing, failed or belongs to another manifest. Font files and
+library versions must match the original build for identical re-rendering.
 
-HarfBuzz shapes the full normalized line right to left. FreeType rasterizes the shaped glyphs. Each cluster is matched to BPE offsets before any resizing. A missing character mapping, glyph zero, a bitmap identical to the font's missing glyph, an empty rendering or an unknown BPE token disqualifies the example. Review excluded.jsonl. Verification with the exact fonts in the original order additionally compares every image, mask and glyph record to a fresh rendering. Rendering versions can affect pixel equality. Inspect preview.png for every build. These checks cannot repair spelling or spacing mistakes in source transcripts. The project normalization strips marks, punctuation and digits.
+Evaluate checkpoints with the existing command. `--tune` selects matcher settings on validation pairs:
 
-## Stored data and supervision
+```bash
+python -m spatial_bpe.evaluate --checkpoint Weights/synthetic_ce_E0/checkpoint_best.pt \
+    --root DataSet/ArabicData --catalog A_B --split val --tune --output Results/synthetic_A_B_val.json
+```
 
-- DataSet/synthetic_ground_truth/images contains 1024 × 128 grayscale lines. Image coordinates increase to the right.
-- masks uses 0 for background, 1 through L for token occurrences in reading order, and 255 for ambiguous overlap or a glyph shared across tokens. Display the images folder when reading the text. Masks contain integer IDs.
-- manifest.jsonl maps each uid to the source ID, normalized text, token IDs, codebook rows, character offsets and glyphs. Each glyph records [glyph ID, character start, character stop, owner, left, top, right, bottom]. Ends are exclusive.
-- targets contains one NPZ per uid. The column and window arrays have 512 and 63 rows respectively, starting at the right. The suffixes _occ, _vocab and _mass give token occurrence fractions, the combined distribution over 126 content tokens and total reliable ink intensity. Multiple occurrences of the same token retain separate IDs in the mask.
-- qa_report.json records file checks, a content digest and counts. The trainer checks the manifest digest and frozen text configuration before reading examples.
+## Tensor dimensions
 
-The existing encoder, projection and codebook stay intact. Synthetic CE uses the original segment embedding function at duration one. Each valid two-pixel column receives a soft target proportional to labeled ink. The logits are the cosine scores against the frozen codebook divided by the E0 temperature. Blank and entirely ambiguous columns receive no loss. The loss averages columns within each line, then lines within the batch. Window distributions are available for inspection. This trainer does not infer a DTW path or add a classification head.
+Measured on the real E0 encoder with a batch of B lines. `test_offline.py` checks them.
 
-Run `python -m pytest -q scripts/synthetic_ground_truth/test_offline.py` for targeted tests. Set TEST_ARABIC_FONT to a local Arabic TTF to run the font tests outside the default installation.
+| Stage | Shape |
+|---|---|
+| Line image, grayscale | [B, 1, 128, 1024] |
+| Sliding windows, 32 wide, stride 16 | [B, 63, 1, 128, 32] |
+| CNN output for each window | [B, 63, 8, 64, 16] |
+| Reconciled feature map, 2 pixels per position | [B, 8, 64, 512] |
+| Transformer input, reading order (right to left) | [B, 512, 512] |
+| Contextual features h | [B, 512, 512] |
+| Unit embeddings z after the existing projection | [B, 512, 128] |
+| Frozen codebook e | [126, 128] |
+| Cosines, divided by T = 0.1 to give logits | [B, 512, 126] |
+
+Four different numbers: 63 sliding windows, 512 feature positions, 512 features per position (8 channels x 64 rows; equal
+to the position count only by coincidence), and 128 embedding dimensions. Targets exist for the 512 positions, which
+the loss uses, and for the 63 windows, which are for inspection only.
+
+## Source lines
+
+Only IDs in `configs/splits/spatial_bpe_combined.json` are used. Saved train lines give synthetic
+training images, saved val lines give synthetic validation images, test lines are never rendered. A
+text that also occurs in a later split, compared without spaces, is removed from the earlier one.
+Repeated texts are rendered once. All fonts of a line share its split.
+
+**Spaces.** Most lines of BookA and BookB and all of BookC lack word spaces or have them in wrong places
+(`اولئكعلىهدىمنربهم`). Shaped as written, letters join across words and take forms that do not exist, such as ى in the
+middle of a word. `spacing.py` finds the line in the local Quran reference and copies ONLY the space positions.
+Letters, including misspelled ones, are never changed: `source_text` keeps the original and `verify`
+compares the letters. A line is excluded if it differs from the reference in more than 15% of its letters, if an
+edit touches a word boundary so that its place is unknown, or if ى or ة still has a letter after it.
+`--spacing source` switches this off; the boundary check then removes most Quran lines.
+
+## Stored data
+
+- `images/`: 1024 x 128 grayscale PNG, black ink on white. x grows to the right.
+- `masks/`: 0 paper, 1..L token occurrence in reading order, 255 ambiguous (ignored).
+- `targets/`: NPZ with `column_*` for the 512 feature positions and `window_*` for the 63 windows.
+  Row 0 is the RIGHT end of the line, as in the encoder's output. `_occ` is the share per occurrence, `_vocab` the share per
+  codebook row (126), `_mass` the reliable ink and `_valid` the supervision mask.
+- `manifest.jsonl`: per image `uid, split, source, book, font, font_name, source_text, text, spacing, spacing_edits,
+  tokens, ids, rows, offsets, occurrences, glyphs, boxes`. A glyph is `[glyph id, char start, char stop, owner, left, top,
+  right, bottom, x, y, advance]`; the last three are HarfBuzz values in 1/64 pixel at 256 pixels per em.
+- `excluded.jsonl` (every omitted line or image with its reason), `dataset.json`, `qa_report.json`.
+
+## Rendering and ownership
+
+HarfBuzz shapes the complete line. Glyphs are placed on one binary canvas at 256 pixels per em, where each pixel
+has a certain owner, and the canvas is reduced once by exact area averaging. (Resizing glyphs one at a time leaves white seams.)
+A final pixel belongs to a token only if that token supplies at least 90% of its ink.
+Overlaps of different tokens, and single glyphs shared by several tokens, are 255.
+Joined letters must lie in one connected component, otherwise the image is rejected.
+
+## Objective
+
+`z_i = normalize(projection(h_i))`, `logits(i,k) = z_i . e_k / T`, and `L = -1/N sum_i sum_k Y(i,k) log softmax(logits_i)_k`
+over the N supervised positions of the batch (over all ranks with DDP). There is no other loss. Only optimization settings
+can be overridden with `--set`; geometry and architecture settings are refused.
+
+## Limitations
+
+- Clean black ink on white paper: no vocalization marks, noise, frames or neighbouring lines, all of which the real pages have.
+- BookC is an undotted Kufic. No suitable openly licensed undotted Kufic font was found, so Noto Kufi Bold only approximates it.
+- Hamza spelling differs between the books, so equal words can have different target tokens (as in the DTW baseline).
+- Passing verification shows that files, geometry and labels agree. It cannot show that a source transcript is spelled correctly.
+- **Transfer to real pages is not shown.** After a 1,500-step local pilot, unseen synthetic lines reached 41.5% position accuracy
+  (most frequent token: 3.2%), but labelled subwords of 45 real BookA and BookB lines stayed near 0-1%. Real paper is grey and the synthetic
+  paper is pure white. Mapping real paper to white at test time lowered the similarity of different BookB subwords from 0.94 to 0.27
+  but raised top-1 accuracy only to 1-2%, so appearance differs in more ways than tone.

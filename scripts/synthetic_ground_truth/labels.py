@@ -15,6 +15,9 @@ TEXT = ROOT / "configs" / "spatial_bpe"
 CONFIG = experiment("E0")
 GRID = feature_geometry(CONFIG)
 W, H = CONFIG.image_width, CONFIG.image_height
+AMBIGUOUS = 255  # mask value; 0 is paper and 1..L are token occurrences in reading order
+FORMAT = "spatial_e0_v2"
+SPLITS = ("train", "val")
 
 
 def fingerprint():
@@ -29,7 +32,12 @@ def dump(obj):
 
 
 def ground_truth(gray, owner, rows):
-    """Owner 0=paper, 1..L=occurrence, 255=ambiguous. Columns indexed in physical x first."""
+    """Soft targets from inked pixels: P(i,k) = ink of token k in i / reliably assigned ink in i.
+
+    Returns reading-order rows (index 0 is the RIGHT end of the line) for the 512 feature
+    positions ("column") and the 63 sliding windows ("window"): mass, share per token
+    occurrence, share per codebook row, and whether the position is supervised.
+    """
     n = len(rows)
     y, x = np.nonzero((owner > 0) & (owner <= n))
     ids = owner[y, x].astype(np.int32) - 1
@@ -46,4 +54,5 @@ def ground_truth(gray, owner, rows):
         for i, r in enumerate(rows):
             dst[:, r] += result[name + "_occ"][:, i]
         result[name + "_vocab"] = dst
+        result[name + "_valid"] = s > 0
     return result
