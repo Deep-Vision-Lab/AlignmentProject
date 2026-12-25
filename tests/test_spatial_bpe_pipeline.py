@@ -48,12 +48,12 @@ def arguments(dataset, output, epochs=1):
             '--set', f'epochs={epochs}', 'batch_size=2', 'num_workers=0']
 
 
-@pytest.mark.parametrize('preset', ['E0', 'E5'])
+@pytest.mark.parametrize('preset', ['E0', 'E5', 'E6'])
 def test_train_checkpoint_resume_and_reported_lines(dataset, tmp_path, preset):
     out = tmp_path / 'run'
     args = ['--experiment', preset]
     history = main(args + arguments(dataset, out))
-    if preset == 'E5':
+    if preset in ('E5', 'E6'):
         for split in ('train', 'val'):
             stats = history[0][split]
             assert min(stats['shift_counts'].values()) > 0

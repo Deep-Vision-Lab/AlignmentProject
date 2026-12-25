@@ -42,6 +42,8 @@ class SpatialBPEConfig:
     blank_margin_pixels: int = 1
     shift_weight: float = 0.
     shift_margin: float = .1
+    shift_mode: str = 'visual_hinge'
+    contrastive_temperature: float = .1
     # Text
     vocab_size: int = 128
     codebook: str = 'dct'
@@ -79,7 +81,10 @@ class SpatialBPEConfig:
             raise ValueError('shift_weight must be finite and nonnegative')
         if not 0 <= self.shift_margin <= 2:
             raise ValueError('shift_margin must be between 0 and 2 cosine units')
-        choices = dict(reconcile=('clean_mean', 'mean'), path_normalization=('log_mean_exp', 'log_sum_exp'),
+        if not math.isfinite(self.contrastive_temperature) or self.contrastive_temperature <= 0:
+            raise ValueError('contrastive_temperature must be finite and positive')
+        choices = dict(shift_mode=('visual_hinge', 'text_contrastive'),
+                       reconcile=('clean_mean', 'mean'), path_normalization=('log_mean_exp', 'log_sum_exp'),
                        codebook=('dct', 'qr'), cnn_activation=('gelu', 'relu'),
                        resample=('bilinear', 'bicubic', 'lanczos', 'box'))
         for name, allowed in choices.items():
@@ -88,11 +93,13 @@ class SpatialBPEConfig:
 
 
 def experiment(name, **overrides):
-    """E0-E5. Column limits given in positions are rescaled so their width in image pixels stays fixed."""
+    """E0-E6. Column limits given in positions are rescaled so their width in image pixels stays fixed."""
     base = SpatialBPEConfig()
     changes = {'E0': {}, 'E1': dict(cnn_channels=4), 'E2': dict(cnn_channels=16),
                'E3': dict(cnn_strides=(1,)), 'E4': dict(cnn_strides=(2, 1)),
-               'E5': dict(cnn_strides=(2, 1), window_tokens=True, shift_weight=.25)}
+               'E5': dict(cnn_strides=(2, 1), window_tokens=True, shift_weight=.25),
+               'E6': dict(cnn_strides=(2, 1), window_tokens=True, shift_weight=.25,
+                          shift_mode='text_contrastive')}
     if name not in changes:
         raise ValueError(f'Unknown experiment {name!r}')
     change = dict(changes[name])

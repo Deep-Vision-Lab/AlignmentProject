@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from spatial_bpe.alignment import SHIFTS, segmental_loss, shifted_negatives
+from spatial_bpe.alignment import SHIFTS, segmental_loss, shifted_negatives, shifted_text_contrastive
 from spatial_bpe.config import experiment
 from spatial_bpe.encoder import SpatialEncoder
 from spatial_bpe.text import FrozenBPETargets
@@ -86,8 +86,9 @@ def test_two_sided_neighbors_no_wrap():
     assert get() == pytest.approx(.1 / 14)
 
 
-def test_e5_training_bf16_and_image_only_reload(tmp_path):
-    config = experiment('E5', image_width=96, segment_max=24)
+@pytest.mark.parametrize('preset', ['E5', 'E6'])
+def test_shift_training_bf16_and_image_only_reload(tmp_path, preset):
+    config = experiment(preset, image_width=96, segment_max=24)
     targets = FrozenBPETargets.load(Path(__file__).resolve().parents[1] / 'configs/spatial_bpe')
     model = TrainingModel(SpatialEncoder(config), targets)
     texts = ['ا ب ت ث ج', 'ا ا ا ا', '123']
@@ -103,8 +104,57 @@ def test_e5_training_bf16_and_image_only_reload(tmp_path):
     assert report['used'] == 2 and report['shift_counts'] == {-2:3,-1:4,1:4,2:3}
     assert report['loss'] == pytest.approx(report['positive_loss'] + .25 * report['shift_loss'])
     assert all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())
-    path = tmp_path / 'e5.pt'
+    path = tmp_path / f'{preset}.pt'
     save_checkpoint(path, model.encoder, targets, opt, 1, 1., [], 'split')
     encoder, text, _ = load_checkpoint(path)
     assert text is None and encoder.config == config
     torch.testing.assert_close(encoder(batch['image']), model.encoder.eval()(batch['image']))
+
+
+def test_e6_matches_literal_text_shifts_with_unequal_visual_spans():
+    torch.manual_seed(6)
+    ids = torch.tensor([[3, 6, 2, 5, 4], [3, 3, 2, -1, -1], [3, -1, -1, -1, -1]])
+    lengths = (ids >= 0).sum(1)
+    costs = torch.rand(3, 8, 3, 5, requires_grad=True)
+    _, p = segmental_loss(costs, torch.ones(3, 8, dtype=torch.bool), lengths,
+                          minimum=1, temperature=.1, return_posterior=True)
+    actual, counts = shifted_text_contrastive(costs, p, ids, lengths, .2)
+    assert counts.tolist() == [[3,4,4,3],[1,1,1,1],[0,0,0,0]]
+    reference = []
+    for b, n in enumerate(lengths.tolist()):
+        terms = []
+        for i in range(n):
+            rivals = [j for j in range(n) if 1 <= abs(i-j) <= 2 and ids[b,i] != ids[b,j]]
+            if rivals:
+                # Same image span distribution for every candidate token.
+                logits = torch.stack([-(p[b,:,:,i] * costs[b,:,:,j]).sum()/.2 for j in [i]+rivals])
+                terms.append(-logits.log_softmax(0)[0])
+        reference.append(torch.stack(terms).mean() if terms else costs.new_zeros(()))
+    expected = torch.stack(reference)
+    torch.testing.assert_close(actual, expected)
+    grad = lambda x: torch.autograd.grad(x.sum(), costs, retain_graph=True)[0]
+    torch.testing.assert_close(grad(actual), grad(expected), atol=1e-6, rtol=1e-5)
+    assert grad(actual)[1,:,:,3:].abs().sum() == 0
+
+
+def test_e6_prefers_correct_text_and_excludes_end_wrap():
+    ids = torch.arange(5)[None]
+    p = torch.eye(5)[None,:,None,:]
+    costs = (1 - p).requires_grad_()
+    loss, _ = shifted_text_contrastive(costs, p, ids, torch.tensor([5]), .1)
+    loss.backward()
+    assert costs.grad[0,0,0,0] > 0 and costs.grad[0,0,0,2] < 0
+    assert costs.grad[0,0,0,4] == 0
+    confused, _ = shifted_text_contrastive(p, p, ids, torch.tensor([5]), .1)
+    assert confused > loss
+
+
+@pytest.mark.parametrize('length',[1,2,4])
+def test_e6_no_candidates(length):
+    c = torch.rand(1, length, 1, length, requires_grad=True)
+    p = torch.eye(length).view_as(c)
+    loss, counts = shifted_text_contrastive(c, p, torch.ones(1,length,dtype=torch.long),
+                                           torch.tensor([length]), .1)
+    assert counts.sum() == loss.item() == 0
+    loss.backward()
+    assert c.grad.abs().sum() == 0

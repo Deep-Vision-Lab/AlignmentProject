@@ -140,7 +140,7 @@ def _loader(records, encoder, config, training, distributed, rank, world, worker
 
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--experiment', default='E0', choices=['E0', 'E1', 'E2', 'E3', 'E4', 'E5'])
+    parser.add_argument('--experiment', default='E0', choices=['E0', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6'])
     parser.add_argument('--roots', nargs='+', required=True)
     parser.add_argument('--split-file', default=str(DEFAULT_SPLITS))
     parser.add_argument('--text-artifact', default=str(DEFAULT_SPLITS.parents[1] / 'spatial_bpe'))

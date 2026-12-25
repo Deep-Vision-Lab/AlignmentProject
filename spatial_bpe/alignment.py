@@ -139,6 +139,40 @@ def segmental_loss(costs, blank, lengths, *, minimum, temperature, blank_cost=0.
 SHIFTS = (-2, -1, 1, 2)
 
 
+def _expected_costs(costs, posterior):
+    """[B, visual occurrence, text occurrence] under the fixed positive alignment."""
+    with full_precision(costs.device.type):
+        return torch.bmm(posterior.detach().flatten(1, 2).transpose(1, 2).float(),
+                         costs.flatten(1, 2).float())
+
+
+def shifted_text_contrastive(costs, posterior, ids, lengths, temperature):
+    """E6: hold visual occurrence i fixed and contrast its token against i+d.
+
+    Each shift of the text supplies at most one competitor per occurrence.
+    Positive and shifted costs use the same detached segment posterior. Only
+    eligible anchors enter the line mean. Equal IDs, padding and edges are
+    excluded. Counts describe eligible comparisons per shift before averaging.
+    """
+    expected = _expected_costs(costs, posterior)
+    positive = expected.diagonal(dim1=1, dim2=2)
+    i = torch.arange(ids.size(1), device=ids.device)
+    j = i[:, None] + i.new_tensor(SHIFTS)
+    source = j.clamp(0, ids.size(1) - 1)  # safe gather only, no clamped match
+    valid = ((i[None, :, None] < lengths[:, None, None]) &
+             (j[None] >= 0) & (j[None] < lengths[:, None, None]) &
+             (ids[:, :, None] != ids[:, source]))
+    negative = expected.gather(2, source[None].expand(len(ids), -1, -1))
+    # Costs are 1 - cosine. Subtract the correct logit from every logit
+    # before logsumexp, so the positive class contributes exp(0).
+    relative = (positive[..., None] - negative) / temperature
+    logits = torch.cat((positive.new_zeros(*positive.shape, 1),
+                        relative.masked_fill(~valid, -math.inf)), dim=-1)
+    per_token = torch.logsumexp(logits, dim=-1)
+    anchors = valid.any(-1).sum(1)
+    return per_token.sum(1) / anchors.clamp_min(1), valid.sum(1)
+
+
 def shifted_negatives(costs, posterior, ids, lengths, margin):
     """Expected cost of target i on the visual segment assigned to i + offset.
 
@@ -150,8 +184,7 @@ def shifted_negatives(costs, posterior, ids, lengths, margin):
     with full_precision(costs.device.type):
         # [B, source occurrence, target occurrence]. One small matrix per
         # line, with no fourfold copy of the segment lattice.
-        scores = torch.bmm(posterior.detach().flatten(1, 2).transpose(1, 2).float(),
-                           costs.flatten(1, 2).float())
+        scores = _expected_costs(costs, posterior)
         own = scores.diagonal(dim1=1, dim2=2)
         total = own.new_zeros(len(own))
         counts = []
@@ -254,7 +287,11 @@ def alignment_loss(contextual, projection, texts, targets, blank, config):
         ids = torch.nn.utils.rnn.pad_sequence(
             [torch.tensor(encoded[i]['ids'], device=device) for i in keep],
             batch_first=True, padding_value=-1)
-        shifted, counts = shifted_negatives(costs, posterior, ids, lengths, config.shift_margin)
+        if config.shift_mode == 'text_contrastive':
+            shifted, counts = shifted_text_contrastive(costs, posterior, ids, lengths,
+                                                       config.contrastive_temperature)
+        else:
+            shifted, counts = shifted_negatives(costs, posterior, ids, lengths, config.shift_margin)
         losses = positive + config.shift_weight * shifted
         report.update(shift_counts=counts.sum(0).tolist(), shift_sum=shifted.detach().sum().item(),
                       positive_sum=positive.detach().sum().item())
