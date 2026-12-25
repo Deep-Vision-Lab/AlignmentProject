@@ -48,9 +48,16 @@ def arguments(dataset, output, epochs=1):
             '--set', f'epochs={epochs}', 'batch_size=2', 'num_workers=0']
 
 
-def test_train_checkpoint_resume_and_reported_lines(dataset, tmp_path):
+@pytest.mark.parametrize('preset', ['E0', 'E5'])
+def test_train_checkpoint_resume_and_reported_lines(dataset, tmp_path, preset):
     out = tmp_path / 'run'
-    history = main(arguments(dataset, out))
+    args = ['--experiment', preset]
+    history = main(args + arguments(dataset, out))
+    if preset == 'E5':
+        for split in ('train', 'val'):
+            stats = history[0][split]
+            assert min(stats['shift_counts'].values()) > 0
+            assert stats['loss'] == pytest.approx(stats['positive_loss'] + .25 * stats['shift_loss'])
     assert np.isfinite(history[0]['train']['loss']) and np.isfinite(history[0]['val']['loss'])
     assert history[0]['train']['unsupervised'] == {'no_content': 1} and history[0]['train']['used'] == 3
     encoder, targets, saved = load_checkpoint(out / 'checkpoint_latest.pt', text=True)
@@ -58,8 +65,8 @@ def test_train_checkpoint_resume_and_reported_lines(dataset, tmp_path):
     assert targets.metadata() == FrozenBPETargets.load(ROOT / 'configs/spatial_bpe').metadata()
     assert torch.equal(targets.codebook, FrozenBPETargets.load(ROOT / 'configs/spatial_bpe').codebook)
     with pytest.raises(FileExistsError):
-        main(arguments(dataset, out))
-    resumed = main(arguments(dataset, out, epochs=2) + ['--resume'])
+        main(args + arguments(dataset, out))
+    resumed = main(args + arguments(dataset, out, epochs=2) + ['--resume'])
     assert [row['epoch'] for row in resumed] == [1, 2]
 
 

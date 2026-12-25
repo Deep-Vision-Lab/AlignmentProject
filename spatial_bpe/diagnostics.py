@@ -65,7 +65,7 @@ def subword_representations(encoder, records):
             continue
         image, _, geometry = prepare_line(record['image'], encoder.config, encoder.geometry.length, record['bbox'])
         contextual, out = encoder(image[None], return_stages=True)
-        named = {'CNN columns': out['transformer_input'],
+        named = {'CNN columns': out.get('cnn_columns', out['transformer_input']),
                  **{f'Transformer layer {i}': v for i, v in enumerate(out['transformer_layers'], 1)},
                  'Transformer output': contextual}
         for text, x0, x1 in boxes:

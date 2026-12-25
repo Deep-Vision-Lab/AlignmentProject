@@ -64,18 +64,28 @@ class _LogPartition(torch.autograd.Function):
     """log Z with its analytic gradient, the segment posterior. Not twice differentiable."""
 
     @staticmethod
-    def forward(ctx, log_match, blank_log, lengths, durations):
+    def forward(ctx, log_match, blank_log, lengths, durations, expose):
         a, log_z = _forward(log_match, blank_log, lengths, durations, log_match.shape[-1])
+        ctx.expose = expose
+        if expose:
+            # Feasibility is checked by segmental_loss. Reuse this exact posterior
+            # for positive gradients and as fixed visual assignments for negatives.
+            posterior = _posterior(log_match, blank_log, lengths, durations, a, log_z)
+            ctx.save_for_backward(posterior)
+            ctx.mark_non_differentiable(posterior)
+            return log_z, posterior
         ctx.save_for_backward(log_match, blank_log, lengths, durations, a, log_z)
         return log_z
 
     @staticmethod
     @torch.autograd.function.once_differentiable
-    def backward(ctx, gradient):
+    def backward(ctx, gradient, *unused):
+        if ctx.expose:
+            return ctx.saved_tensors[0] * gradient[:, None, None, None], None, None, None, None
         posterior = _posterior(*ctx.saved_tensors)
         # A batch may hold infeasible rows only if the caller gives them zero gradient.
         posterior = torch.nan_to_num(posterior, nan=0., posinf=0., neginf=0.)
-        return posterior * gradient[:, None, None, None], None, None, None
+        return posterior * gradient[:, None, None, None], None, None, None, None
 
 
 def _blank_log(blank, blank_cost, temperature, dtype):
@@ -94,7 +104,7 @@ def log_path_count(blank, lengths, minimum, maximum):
 
 
 def segmental_loss(costs, blank, lengths, *, minimum, temperature, blank_cost=0.,
-                   normalization='log_mean_exp', log_count=None):
+                   normalization='log_mean_exp', log_count=None, return_posterior=False):
     """Per-line loss [B], divided by the token count.
 
     costs [B,T,N,L] with segments indexed by (end, duration); blank [B,T]; lengths [B].
@@ -116,9 +126,47 @@ def segmental_loss(costs, blank, lengths, *, minimum, temperature, blank_cost=0.
     durations = torch.arange(minimum, maximum + 1, device=device)
     log_match = -costs.to(device).to(torch.float64) / temperature
     log_z = _LogPartition.apply(log_match, _blank_log(blank, blank_cost, temperature, torch.float64),
-                                lengths, durations)
+                                lengths, durations, return_posterior)
+    if return_posterior:
+        log_z, posterior = log_z
     value = -log_z if normalization == 'log_sum_exp' else log_count - log_z
-    return (temperature * value / lengths).to(costs.dtype).to(costs.device)
+    losses = (temperature * value / lengths).to(costs.dtype).to(costs.device)
+    if return_posterior:
+        return losses, posterior.to(device=costs.device, dtype=costs.dtype)
+    return losses
+
+
+SHIFTS = (-2, -1, 1, 2)
+
+
+def shifted_negatives(costs, posterior, ids, lengths, margin):
+    """Expected cost of target i on the visual segment assigned to i + offset.
+
+    Offsets follow transcript order (positive is leftward in RTL). Use the
+    original soft alignment, never re-align a shifted transcript. No gradients
+    through assignment probabilities, but both compared visual scores train.
+    Returns mean hinge per line and valid comparison counts per offset.
+    """
+    with full_precision(costs.device.type):
+        # [B, source occurrence, target occurrence]. One small matrix per
+        # line, with no fourfold copy of the segment lattice.
+        scores = torch.bmm(posterior.detach().flatten(1, 2).transpose(1, 2).float(),
+                           costs.flatten(1, 2).float())
+        own = scores.diagonal(dim1=1, dim2=2)
+        total = own.new_zeros(len(own))
+        counts = []
+        positions = torch.arange(ids.size(1), device=ids.device)
+        for shift in SHIFTS:
+            distance = abs(shift)
+            valid = positions[None, distance:] < lengths[:, None]
+            valid = valid & (ids[:, distance:] != ids[:, :-distance])
+            correct = own[:, :-distance] if shift > 0 else own[:, distance:]
+            wrong = scores.diagonal(offset=-shift, dim1=1, dim2=2)
+            penalty = (margin + correct - wrong).relu()
+            total = total + penalty.masked_fill(~valid, 0.).sum(1)
+            counts.append(valid.sum(1))
+        counts = torch.stack(counts, 1)
+        return total / counts.sum(1).clamp_min(1), counts
 
 
 def segment_token_costs(embeddings, targets):
@@ -196,9 +244,19 @@ def alignment_loss(contextual, projection, texts, targets, blank, config):
     rows = [targets(encoded[i]['ids']) for i in keep]
     padded = torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)  # padding is masked by lengths
     embeddings, _ = segment_embeddings(contextual[keep], projection, config.segment_min, config.segment_max)
-    losses = segmental_loss(segment_token_costs(embeddings, padded), blank[keep], lengths,
+    costs = segment_token_costs(embeddings, padded)
+    losses = segmental_loss(costs, blank[keep], lengths,
                             minimum=config.segment_min, temperature=config.temperature,
                             blank_cost=config.blank_cost, normalization=config.path_normalization,
-                            log_count=log_count)
+                            log_count=log_count, return_posterior=config.shift_weight > 0)
+    if config.shift_weight > 0:
+        positive, posterior = losses
+        ids = torch.nn.utils.rnn.pad_sequence(
+            [torch.tensor(encoded[i]['ids'], device=device) for i in keep],
+            batch_first=True, padding_value=-1)
+        shifted, counts = shifted_negatives(costs, posterior, ids, lengths, config.shift_margin)
+        losses = positive + config.shift_weight * shifted
+        report.update(shift_counts=counts.sum(0).tolist(), shift_sum=shifted.detach().sum().item(),
+                      positive_sum=positive.detach().sum().item())
     return losses.mean(), dict(report, line_losses=losses.detach().tolist(), used_indices=keep,
                                tokens=int(lengths.sum()))

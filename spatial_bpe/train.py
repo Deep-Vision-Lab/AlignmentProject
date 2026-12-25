@@ -1,4 +1,4 @@
-"""Train the spatial BPE encoder with the segmental alignment loss only.
+"""Train the spatial BPE encoder with segmental alignment and optional shifted negatives.
 
     torchrun --nproc_per_node=2 -m spatial_bpe.train --experiment E0 --roots ... --output Weights/run
 """
@@ -23,7 +23,7 @@ from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, Subset
 from torch.utils.data.distributed import DistributedSampler
 
-from spatial_bpe.alignment import alignment_loss
+from spatial_bpe.alignment import SHIFTS, alignment_loss
 from spatial_bpe.config import SpatialBPEConfig, experiment
 from spatial_bpe.data import DEFAULT_SPLITS, LineDataset, collate, load_split_records, transcript
 from spatial_bpe.diagnostics import collapse_loss
@@ -81,6 +81,7 @@ def run_epoch(model, loader, device, config, optimizer=None, max_batches=0, dist
     training = optimizer is not None
     model.train(training)
     totals, problems, examples, norms = [0., 0., 0.], collections.Counter(), {}, []
+    extra = [0.] * (2 + len(SHIFTS))
     amp = config.use_amp and device.type == 'cuda'
     for number, batch in enumerate(loader):
         if max_batches and number >= max_batches:
@@ -109,9 +110,18 @@ def run_epoch(model, loader, device, config, optimizer=None, max_batches=0, dist
         totals[0] += sum(report['line_losses'])
         totals[1] += report['used']
         totals[2] += report['lines']
+        if 'shift_counts' in report:
+            batch_stats = [report['positive_sum'], report['shift_sum'], *report['shift_counts']]
+            extra = [x + y for x, y in zip(extra, batch_stats)]
     reasons = ('no_content', 'contains_unk', 'infeasible_path')
     summed = _reduce(totals + [problems[r] for r in reasons], device, distributed)
-    return dict(loss=summed[0] / summed[1] if summed[1] else math.nan, used=int(summed[1]), lines=int(summed[2]),
+    metrics = {}
+    if config.shift_weight:
+        pos, shift, *counts = _reduce(extra, device, distributed)
+        metrics = dict(positive_loss=pos / summed[1] if summed[1] else math.nan,
+                       shift_loss=shift / summed[1] if summed[1] else math.nan,
+                       shift_counts=dict(zip(SHIFTS, map(int, counts))))
+    return dict(**metrics, loss=summed[0] / summed[1] if summed[1] else math.nan, used=int(summed[1]), lines=int(summed[2]),
                 unsupervised={r: int(n) for r, n in zip(reasons, summed[3:]) if n}, examples=examples,
                 grad_norm=float(np.mean(norms)) if norms else None)
 
@@ -130,7 +140,7 @@ def _loader(records, encoder, config, training, distributed, rank, world, worker
 
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--experiment', default='E0', choices=['E0', 'E1', 'E2', 'E3', 'E4'])
+    parser.add_argument('--experiment', default='E0', choices=['E0', 'E1', 'E2', 'E3', 'E4', 'E5'])
     parser.add_argument('--roots', nargs='+', required=True)
     parser.add_argument('--split-file', default=str(DEFAULT_SPLITS))
     parser.add_argument('--text-artifact', default=str(DEFAULT_SPLITS.parents[1] / 'spatial_bpe'))
@@ -191,8 +201,10 @@ def main(argv=None):
         # A loss that settles at this value means every segment has the same embedding.
         floor = {name: round(collapse_loss([transcript(r['side']) for r in records[name]], targets), 4)
                  for name in ('train', 'val') if records[name]}
-        print(json.dumps(dict(collapse_loss=floor, config=asdict(config), parameters=parameter_counts(encoder), device=str(device),
-                              world=world, lines={k: len(v) for k, v in records.items()})), flush=True)
+        details = dict(config=asdict(config), parameters=parameter_counts(encoder), device=str(device),
+                       world=world, lines={k: len(v) for k, v in records.items()})
+        details['positive_collapse_loss' if config.shift_weight else 'collapse_loss'] = floor
+        print(json.dumps(details), flush=True)
     for epoch in range(start, config.epochs + 1):
         if sampler:
             sampler.set_epoch(epoch)

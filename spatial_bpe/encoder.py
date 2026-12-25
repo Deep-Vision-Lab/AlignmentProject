@@ -87,6 +87,32 @@ class SpatialEncoder(nn.Module):
         """Reorder per-position data from physical left-to-right into sequence order."""
         return values.flip(dim) if self.config.rtl else values
 
+    def _window_context(self, spatial, return_stages):
+        # Pool clean, reconciled CNN columns, preserving the channel x height axes.
+        # Physical windows -> reading order. E5: [B,63,512].
+        g = self.geometry
+        local = columns(spatial)
+        physical = local.unfold(1, g.per_window, self.config.window_stride // g.stride).mean(-1)
+        windows = self.to_reading_order(physical)
+        valid = torch.ones(windows.shape[:2], dtype=torch.bool, device=windows.device)
+        result = self.transformer(windows, valid, return_layer_features=return_stages)
+        context, layers = (result[0], result[2]) if return_stages else (result, ())
+
+        def restore(values):
+            # Replace each window mean by its contextual counterpart, retaining
+            # fine deviations. Average overlapping updates on the original grid.
+            delta = self.to_reading_order(values) - physical
+            delta = delta.unflatten(-1, (g.channels, g.height)).unsqueeze(-1)
+            update = self.reconcile(delta.expand(-1, -1, -1, -1, g.per_window))
+            return self.to_reading_order(local + columns(update))
+
+        output = restore(context)
+        if not return_stages:
+            return output, {}
+        return output, dict(cnn_window_vectors=windows, transformer_input=windows,
+                            window_context=context, cnn_columns=self.to_reading_order(local),
+                            transformer_layers=tuple(restore(layer) for layer in layers))
+
     def forward(self, images, return_stages=False):
         c, g = self.config, self.geometry
         expected = (1, c.image_height, c.image_width)
@@ -95,6 +121,13 @@ class SpatialEncoder(nn.Module):
         windows = extract_windows(images, c.window_width, c.window_stride)
         features = self.cnn(windows.flatten(0, 1)).unflatten(0, windows.shape[:2])
         spatial = self.reconcile(features)
+        if c.window_tokens:
+            contextual, extra = self._window_context(spatial, return_stages)
+            if not return_stages:
+                return contextual
+            return contextual, dict(windows=windows, cnn=features, spatial=spatial, **extra,
+                                    contextual=contextual,
+                                    contextual_spatial=restore_spatial(self.to_reading_order(contextual), g.channels))
         tokens = self.to_reading_order(columns(spatial))
         valid = torch.ones(tokens.shape[:2], dtype=torch.bool, device=tokens.device)  # fixed-size input
         if not return_stages:
