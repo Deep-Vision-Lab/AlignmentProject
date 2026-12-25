@@ -21,6 +21,7 @@ class SpatialBPEConfig:
     cnn_strides: tuple = (2,)
     cnn_activation: str = 'gelu'
     reconcile: str = 'clean_mean'  # or 'mean', which also averages padding-contaminated edges
+    window_tokens: bool = False
     # Transformer
     transformer_layers: int = 1
     transformer_heads: int = 1
@@ -39,6 +40,8 @@ class SpatialBPEConfig:
     blank_ink_threshold: float = .18
     blank_max_ink_fraction: float = 0.
     blank_margin_pixels: int = 1
+    shift_weight: float = 0.
+    shift_margin: float = .1
     # Text
     vocab_size: int = 128
     codebook: str = 'dct'
@@ -72,6 +75,10 @@ class SpatialBPEConfig:
             raise ValueError('blank_cost must be finite and nonnegative')
         if not 0 <= self.blank_max_ink_fraction < 1 or self.blank_margin_pixels < 0:
             raise ValueError('Invalid blank eligibility settings')
+        if not math.isfinite(self.shift_weight) or self.shift_weight < 0:
+            raise ValueError('shift_weight must be finite and nonnegative')
+        if not 0 <= self.shift_margin <= 2:
+            raise ValueError('shift_margin must be between 0 and 2 cosine units')
         choices = dict(reconcile=('clean_mean', 'mean'), path_normalization=('log_mean_exp', 'log_sum_exp'),
                        codebook=('dct', 'qr'), cnn_activation=('gelu', 'relu'),
                        resample=('bilinear', 'bicubic', 'lanczos', 'box'))
@@ -81,10 +88,11 @@ class SpatialBPEConfig:
 
 
 def experiment(name, **overrides):
-    """E0-E4. Limits given in positions are rescaled so their width in image pixels stays fixed."""
+    """E0-E5. Column limits given in positions are rescaled so their width in image pixels stays fixed."""
     base = SpatialBPEConfig()
     changes = {'E0': {}, 'E1': dict(cnn_channels=4), 'E2': dict(cnn_channels=16),
-               'E3': dict(cnn_strides=(1,)), 'E4': dict(cnn_strides=(2, 1))}
+               'E3': dict(cnn_strides=(1,)), 'E4': dict(cnn_strides=(2, 1)),
+               'E5': dict(cnn_strides=(2, 1), window_tokens=True, shift_weight=.25)}
     if name not in changes:
         raise ValueError(f'Unknown experiment {name!r}')
     change = dict(changes[name])
@@ -92,4 +100,9 @@ def experiment(name, **overrides):
     scale = math.prod(base.cnn_strides) / math.prod(strides)
     for field in ('segment_max', 'attention_radius'):
         change[field] = max(1, round(getattr(base, field) * scale))
+    if overrides.get('window_tokens', change.get('window_tokens', False)):
+        # Keep the default +/- 32 px span in units of window hops.
+        hop = overrides.get('window_stride', base.window_stride)
+        if hop > 0:
+            change['attention_radius'] = max(1, round(base.attention_radius * math.prod(base.cnn_strides) / hop))
     return replace(base, **{**change, **overrides})
