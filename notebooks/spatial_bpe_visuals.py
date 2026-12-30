@@ -21,9 +21,10 @@ STYLE = {'figure.facecolor': 'white', 'axes.spines.top': False, 'axes.spines.rig
 def arabic_label(text):
     """Shape Arabic for matplotlib when the optional display packages are installed."""
     try:
-        import arabic_reshaper
+        from arabic_reshaper import ArabicReshaper
         from bidi.algorithm import get_display
-        return get_display(arabic_reshaper.reshape(text))
+        # The one-glyph form of الله is missing from matplotlib's default font.
+        return get_display(ArabicReshaper({'ARABIC LIGATURE ALLAH': False}).reshape(text))
     except ImportError:
         return text
 
@@ -103,8 +104,11 @@ def auc(positive, negative):
     return float(rank.mean() / len(ordered))
 
 
-def plot_pair(encoder, pair, lines, match, duration=16, minimum=1, title=''):
-    """Both lines with numbered matched segments and annotation bars, above the cosine grid."""
+def plot_pair(encoder, pair, lines, match, duration=16, minimum=1, title='', cosine_threshold=None):
+    """Both lines with numbered matched segments and annotation bars, above the cosine grid.
+
+    With `cosine_threshold`, grid cells below it are left blank.
+    """
     import matplotlib.pyplot as plt
     from matplotlib.patches import ConnectionPatch
 
@@ -138,7 +142,14 @@ def plot_pair(encoder, pair, lines, match, duration=16, minimum=1, title=''):
                                           axesB=axes[1], color=palette(number % 10), lw=.8, alpha=.7))
     ax = figure.add_subplot(grid[2])
     a, b = (line['embeddings'][duration - 1:, duration - minimum].cpu() for line in lines)
-    shown = ax.imshow(a @ b.T, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto', interpolation='nearest')
+    cosine, kept = (a @ b.T).numpy(), ''
+    if cosine_threshold is None:
+        shown = ax.imshow(cosine, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto', interpolation='nearest')
+    else:
+        above = cosine >= cosine_threshold
+        shown = ax.imshow(np.ma.masked_where(~above, cosine), cmap='Reds', vmin=cosine_threshold - .1, vmax=1,
+                          aspect='auto', interpolation='nearest')
+        kept = f' Only cosine >= {cosine_threshold} is colored ({above.mean():.1%} of cells).'
     for a0, a1, b0, b1, _ in segments:
         ax.plot((b0 - duration / 2, b1 - duration / 2), (a0 - duration / 2, a1 - duration / 2), color='black', lw=1.6)
     shared = [np.flatnonzero(shared_positions(encoder, side, line)) for side, line in zip(pair['sides'], lines)]
@@ -147,7 +158,7 @@ def plot_pair(encoder, pair, lines, match, duration=16, minimum=1, title=''):
         ax.plot((x0, x1, x1, x0, x0), (y0, y0, y1, y1, y0), color='#0a8f3c', lw=1.6, ls='--')
     ax.set(xlim=(-.5, len(b) - .5), ylim=(len(a) - .5, -.5), xlabel='Line B position, reading order',
            ylabel='Line A position, reading order',
-           title=f'Cosine of {duration}-position segments. Black = matcher path, green box = annotated shared text')
+           title=f'Cosine of {duration}-position segments. Black = matcher path, green box = annotated shared text.' + kept)
     figure.colorbar(shown, ax=ax, pad=.01, label='cosine')
     figure.suptitle(title or pair['id'], x=.125, ha='left', fontsize=11)
     return figure

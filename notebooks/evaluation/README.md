@@ -21,3 +21,17 @@ Final image-to-image matching uses the checkpoint's trained alignment representa
 Notebook outputs stay embedded in each notebook. Tables and provenance are also written to `Results/Evaluation/<run_name>/`. Matcher calibration is restricted to validation and cannot select settings without reviewed masks. Older evaluation assets are recoverable from `Archive/evaluation_pre_reorganization_20261208/`.
 
 The current local execution inventory and per-run diagnostic values are in `Results/Evaluation/INDEX.md` and `notebook_inventory.csv`. These files identify missing and interim checkpoints; rerun a dedicated notebook after its training job finishes.
+
+## Spatial BPE notebooks
+
+| Notebook | Contents |
+| --- | --- |
+| `spatial_bpe_encoder_diagnostics.ipynb` | Tokenizer, CNN and encoder of the run trained on real lines |
+| `spatial_bpe_line_alignment.ipynb` | Line-to-line alignment of that run on ArabicData |
+| `synthetic_ce_line_alignment.ipynb` | The same evaluation for `Weights/synthetic_ce_E0`, on ArabicData and ArabicData2, beside the earlier run |
+| `synthetic_ce_synthetic_lines.ipynb` | The same weights on unseen synthetic lines that share a passage, with exact masks, unrelated lines and a perfect reader as reference. Also the token read in chosen windows, their features after every layer, and the share of all windows read correctly |
+
+Run the `synthetic_ce_*` notebooks with the `AlignProj` environment. The first uses `../synthetic_evaluation.py`, the second also
+`../synthetic_pairs.py` and `../synthetic_windows.py`; both save their matcher scores, so only the first run is slow. ArabicData2 pairs that are cloud placeholders are unpacked from
+`DataSet/ArabicData2.zip` to `Results/SpatialBPE/cache`. Its 212 masks are unreviewed candidates. `SPATIAL_BPE_MATCH_PAIRS=0` runs
+the matcher on every pair instead of 20 per dataset.
