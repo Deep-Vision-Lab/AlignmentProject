@@ -1,8 +1,11 @@
+import json
+from pathlib import Path
+
 import pytest
 import torch
 
 from spatial_bpe.text import (ARABIC_LETTERS, FrozenBPETargets, codebook_report, normalize_text,
-                              orthonormal_codebook, train_bpe)
+                              orthonormal_codebook, train_bpe, load_saved_tokenizer)
 
 LINES = ['وتاليفه على اتقانه ورصانه ابوابه وعجائبه وحسن', 'اولئكعلىهدىمنربهمواولئكهمالمفلحون',
          'وقضاء حاجتك وانه ليعرض الي ان الامر الذي قدمت له هو غير ما يظهر منك فقال'] * 4
@@ -69,3 +72,20 @@ def test_artifact_and_checkpoint_round_trip(targets, tmp_path):
         assert torch.equal(restored.codebook, targets.codebook)
         assert restored.encode(LINES[0]) == targets.encode(LINES[0])
         assert restored.metadata() == targets.metadata()
+
+
+def test_saved_pair_merge_artifact_loads_on_installed_tokenizers():
+    artifact = Path(__file__).resolve().parents[1] / 'configs/spatial_bpe'
+    targets = FrozenBPETargets.load(artifact)
+    assert targets.metadata()['vocab_size'] == 128
+    assert not targets.encode(LINES[0])['unknown']
+
+
+def test_pair_merge_conversion_preserves_tokenization(targets):
+    source = json.loads(targets.tokenizer.to_str())
+    source['model']['merges'] = [merge.split(' ', 1) for merge in source['model']['merges']]
+    restored = load_saved_tokenizer(json.dumps(source, ensure_ascii=False))
+    for line in LINES[:3]:
+        expected = targets.tokenizer.encode(normalize_text(line))
+        actual = restored.encode(normalize_text(line))
+        assert (actual.ids, actual.tokens, actual.offsets) == (expected.ids, expected.tokens, expected.offsets)

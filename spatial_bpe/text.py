@@ -64,6 +64,26 @@ def orthonormal_codebook(count, dim=128, method='dct', seed=1234):
     return rows.float()
 
 
+def load_saved_tokenizer(serialized):
+    """Read BPE artifacts from tokenizers versions with either merge encoding.
+
+    Newer versions serialize a merge as ``[left, right]``; tokenizers 0.19
+    expects ``"left right"``. These are the same ordered merge rules when
+    neither token contains whitespace, as guaranteed by WhitespaceSplit.
+    """
+    payload = json.loads(serialized)
+    model = payload.get('model', {})
+    merges = model.get('merges', [])
+    if merges and isinstance(merges[0], list):
+        if any(not isinstance(pair, list) or len(pair) != 2 or
+               any(not isinstance(token, str) or any(c.isspace() for c in token)
+                   for token in pair) for pair in merges):
+            raise ValueError('Cannot safely convert saved BPE merge rules')
+        model['merges'] = [' '.join(pair) for pair in merges]
+        serialized = json.dumps(payload, ensure_ascii=False)
+    return Tokenizer.from_str(serialized)
+
+
 class FrozenBPETargets(nn.Module):
     """Transcript -> BPE ids -> codebook rows. Holds one buffer and zero parameters."""
 
@@ -118,7 +138,7 @@ class FrozenBPETargets(nn.Module):
     @classmethod
     def from_state(cls, state):
         meta = state['metadata']
-        result = cls(Tokenizer.from_str(state['tokenizer']), meta['dim'], meta['method'],
+        result = cls(load_saved_tokenizer(state['tokenizer']), meta['dim'], meta['method'],
                      meta['seed'], meta['provenance'])
         saved = torch.as_tensor(state['codebook'])
         # The stored rows are authoritative: math libraries may differ in the last bit.
