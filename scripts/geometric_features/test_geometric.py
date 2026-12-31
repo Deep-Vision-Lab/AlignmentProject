@@ -23,7 +23,7 @@ from spatial_bpe.train import load_checkpoint, save_checkpoint
 from dtw import soft_dtw
 
 from . import data as data_module
-from . import dtw_align, train
+from . import dtw_align, train, verify
 from .features import CHANNELS, dequantize, extract, quantize
 from .generate import build
 from .features import GeometrySettings
@@ -265,6 +265,21 @@ def test_loader_returns_both_input_modes(small):
     gray = np.array(Image.open(DATA / "images" / f"{rows[0]['uid']}.png"), np.float32)
     first = data_module.Lines(folder / "data", folder / "features", rows, "grayscale")[0]["image"][0]
     np.testing.assert_allclose(first.numpy(), (gray / 255 - MEAN) / STD, atol=1e-6)
+
+
+def test_verification_rejects_mirrored_and_shifted_maps(small, tmp_path):
+    folder, rows = small
+    (tmp_path / "features").mkdir()
+    for row in rows[:2]:
+        uid = row["uid"]
+        with np.load(folder / "features" / "features" / f"{uid}.npz") as file:
+            stored, digest, info = file["geometry"], str(file["source_sha256"]), json.loads(str(file["info"]))
+        record = dict(info, source_sha256=digest)
+        job = (folder / "data", tmp_path, row, record, False)
+        for moved, expected in ((stored, True), (stored[..., ::-1], False), (np.roll(stored, 40, -1), False)):
+            np.savez(tmp_path / "features" / f"{uid}.npz", geometry=np.ascontiguousarray(moved), source_sha256=digest)
+            _, checks, _ = verify.check(job)
+            assert all(checks.values()) == expected, checks
 
 
 def arguments(folder, name, output):

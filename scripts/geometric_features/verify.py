@@ -18,11 +18,22 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
-from scripts.synthetic_ground_truth.labels import DATA, GRID, H, W
+from scripts.synthetic_ground_truth.labels import AMBIGUOUS, DATA, GRID, H, W
 from scripts.synthetic_ground_truth.train import verified_rows
 
 from .features import CHANNELS, EIGHT, SIGNED, VERSION, GeometrySettings, binarize, dequantize, extract, quantize
 from .generate import OUTPUT
+
+
+def columns_near_skeleton(skeleton, ink):
+    """Reading-order positions close enough to a skeleton column to be the same stroke.
+
+    A centreline lies half a stroke width inside the ink. Short lines are stretched to 1024 pixels
+    and get strokes over 30 pixels wide, so the tolerance follows the line's thickest stroke.
+    """
+    columns = skeleton.reshape(H, GRID.length, GRID.stride).any((0, 2))[::-1]
+    radius = max(8.0, float(ndimage.distance_transform_edt(ink).max()) + 4)
+    return ndimage.binary_dilation(columns, iterations=int(np.ceil(radius / GRID.stride)))
 
 
 def check(job):
@@ -63,10 +74,14 @@ def check(job):
         checks["components_inside_ink"] = not (components & ~ink).any()
         checks["orientation_on_ink_only"] = not maps[2:4][:, ~ink].any()
         # The ink of every supervised feature position must be visible in the maps at the same place.
-        columns = skeleton.reshape(H, GRID.length, GRID.stride).any((0, 2))[::-1]
+        near = columns_near_skeleton(skeleton, ink)
         heavy = mass >= 255 * 8  # at least 8 fully dark pixels assigned to tokens
-        near = ndimage.binary_dilation(columns, iterations=4)
         checks["rtl_positions_aligned"] = bool(near[heavy].mean() > 0.995) if heavy.any() else False
+        # And the reverse: a position holding a skeleton holds token ink (or ink without a certain
+        # owner). Mirrored or shifted maps break this even where dense text satisfies the check above.
+        columns = skeleton.reshape(H, GRID.length, GRID.stride).any((0, 2))[::-1]
+        inked = (mass > 0) | (owner == AMBIGUOUS).reshape(H, GRID.length, GRID.stride).any((0, 2))[::-1]
+        checks["skeleton_on_token_positions"] = bool(inked[columns].mean() > 0.99) if columns.any() else False
         counts.update(valid_positions=int(valid.sum()), valid_with_geometry=int((valid & near).sum()),
                       **{k: record[k] for k in ("endpoints", "junctions", "dots")},
                       components_total=record["components"], skeleton_pixels=record["skeleton_pixels"])
