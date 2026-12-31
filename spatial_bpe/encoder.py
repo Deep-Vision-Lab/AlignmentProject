@@ -8,11 +8,11 @@ from spatial_bpe.geometry import feature_geometry, reconciliation_weights
 
 
 class SpatialCNN(nn.Module):
-    """[N,1,H,w] -> [N,C,H',w']. No pooling, normalization layer or projection."""
+    """[N,I,H,w] -> [N,C,H',w']. No pooling, normalization layer or projection."""
 
-    def __init__(self, channels, kernel, strides, activation='gelu'):
+    def __init__(self, channels, kernel, strides, activation='gelu', inputs=1):
         super().__init__()
-        layers, inputs = [], 1
+        layers = []
         for stride in strides:
             layers += [nn.Conv2d(inputs, channels, kernel, stride, kernel // 2),
                        nn.GELU() if activation == 'gelu' else nn.ReLU()]
@@ -24,7 +24,7 @@ class SpatialCNN(nn.Module):
 
 
 def extract_windows(images, width, stride):
-    """[B,1,H,W] -> [B,N,1,H,width], physical left-to-right."""
+    """[B,I,H,W] -> [B,N,I,H,width], physical left-to-right."""
     return images.unfold(-1, width, stride).permute(0, 3, 1, 2, 4)
 
 
@@ -68,7 +68,7 @@ class SpatialEncoder(nn.Module):
         self.config, self.geometry = config, feature_geometry(config)
         dim = self.geometry.feature_dim
         self.cnn = SpatialCNN(config.cnn_channels, config.cnn_kernel, config.cnn_strides,
-                              config.cnn_activation)
+                              config.cnn_activation, config.input_channels)
         self.reconcile = Reconciler(self.geometry, config.reconcile)
         self.transformer = TransformerEncoder(
             'tiny', dim, dropout=config.transformer_dropout, layers=config.transformer_layers,
@@ -89,7 +89,7 @@ class SpatialEncoder(nn.Module):
 
     def forward(self, images, return_stages=False):
         c, g = self.config, self.geometry
-        expected = (1, c.image_height, c.image_width)
+        expected = (c.input_channels, c.image_height, c.image_width)
         if images.ndim != 4 or tuple(images.shape[1:]) != expected:
             raise ValueError(f'Expected [B,{expected[0]},{expected[1]},{expected[2]}], got {tuple(images.shape)}')
         windows = extract_windows(images, c.window_width, c.window_stride)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
+INPUT_CHANNELS = dict(grayscale=1, geometry8=8)
+
 
 @dataclass(frozen=True)
 class SpatialBPEConfig:
@@ -15,6 +17,8 @@ class SpatialBPEConfig:
     resample: str = 'lanczos'  # PIL widens every filter when shrinking, so all choices antialias
     crop: str = 'auto'
     rtl: bool = True
+    # 'grayscale': [1,H,W]. 'geometry8': eight precomputed maps, see scripts/geometric_features.
+    input_mode: str = 'grayscale'
     # Shallow CNN; one stride per layer
     cnn_channels: int = 8
     cnn_kernel: int = 3
@@ -53,6 +57,10 @@ class SpatialBPEConfig:
     num_workers: int = 4
     seed: int = 42
 
+    @property
+    def input_channels(self):
+        return INPUT_CHANNELS[self.input_mode]
+
     def __post_init__(self):
         object.__setattr__(self, 'cnn_strides', tuple(int(s) for s in self.cnn_strides))
         positive = ('image_height', 'image_width', 'window_width', 'window_stride', 'cnn_channels',
@@ -74,7 +82,8 @@ class SpatialBPEConfig:
             raise ValueError('Invalid blank eligibility settings')
         choices = dict(reconcile=('clean_mean', 'mean'), path_normalization=('log_mean_exp', 'log_sum_exp'),
                        codebook=('dct', 'qr'), cnn_activation=('gelu', 'relu'),
-                       resample=('bilinear', 'bicubic', 'lanczos', 'box'))
+                       resample=('bilinear', 'bicubic', 'lanczos', 'box'),
+                       input_mode=tuple(INPUT_CHANNELS))
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(f'{name} must be one of {allowed}')

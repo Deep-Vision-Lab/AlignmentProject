@@ -47,3 +47,6 @@ Archive/evaluation_pre_reorganization_20261208/Results_Evaluation.tar.gz
 
 # External pretrained model source checkouts
 third_party/Restormer/
+
+# Geometrical feature experiment outputs
+Results/geometric_features/
