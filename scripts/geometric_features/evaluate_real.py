@@ -186,6 +186,8 @@ def main(argv=None):
     missing = [n for n, path in models.items() if not path.is_file()]
     for name in missing:
         del models[name]
+    # Extra DTW runs with another diagonal prior are reported too; they never choose the settings.
+    models.update({p.parent.name: p for p in sorted(args.weights.glob("*_prior*/checkpoint_best.pt"))})
     if args.reference and args.reference.is_file():
         models["reference_real_trained"] = args.reference
     encoders = {n: load_checkpoint(path, args.device) for n, path in models.items()}
@@ -208,7 +210,7 @@ def main(argv=None):
         report["splits"][split] = dict(pairs=len(group), mark_everything=mark_everything(group), models={})
         for name, (encoder, _, saved) in encoders.items():
             results = evaluate(encoder, group, [base, shared], args.cache, args.device)
-            entry = dict(zero_shot=name in EXPERIMENTS, epoch=saved["epoch"],
+            entry = dict(zero_shot=name != "reference_real_trained", epoch=saved["epoch"],
                          default=summarize(results[0]), shared=summarize(results[1]))
             report["splits"][split]["models"][name] = entry
             (args.output / f"{split}_{name}_rows.json").write_text(

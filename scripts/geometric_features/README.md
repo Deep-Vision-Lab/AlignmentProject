@@ -61,6 +61,18 @@ never the position targets. Its value can differ in scale from CE; do not compar
 `column_valid` also excludes the 0.9% of positions whose ink has no certain owner, for both
 objectives.
 
+## Soft-DTW collapses with the default prior
+
+On a 24-line overfit, CE reaches 94-96% token accuracy; Soft-DTW with the defaults (gamma 0.05,
+prior 0.15) reaches 4-6%: three tokens absorb 86-96% of each line's positions and the other tokens
+get about one each. With about 400 positions for 30 tokens nothing limits a token's duration.
+gamma 1 and priors 3-10 gave 4-8%; prior 30 gave 24% (26% localization). `G1_*`/`G3_*` keep the
+defaults; `*_prior30` runs are extra. The 30 was chosen with ground truth on 24 training lines and
+pushes tokens towards equal durations.
+
+    OUTPUT=Weights/geometric_features/G1_gray_dtw_prior30 EXTRA="--position-prior 30" \
+        sbatch scripts/train/geometric_features/train_geometry.sbatch G1_gray_dtw
+
 ## Controls
 
 Same split (by text, all fonts together), seed, batch order, optimizer (AdamW, 3e-4, 0.01), constant

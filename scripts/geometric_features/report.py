@@ -28,11 +28,12 @@ def table(header, rows):
 
 
 def main():
+    runs = [*EXPERIMENTS, *sorted(p.name for p in WEIGHTS.glob("*_prior*") if p.is_dir())]
     out = ["# Geometrical features: comparison", "",
            "## Synthetic validation (unseen text, seen fonts). NOT evidence about manuscripts.",
            "Losses of CE and DTW models are different quantities; compare the other columns.", ""]
     rows = []
-    for name in EXPERIMENTS:
+    for name in runs:
         path = WEIGHTS / name / "metrics.jsonl"
         if not path.is_file():
             rows.append([name] + ["missing"] * 9)
@@ -48,7 +49,7 @@ def main():
     out += ["", "\\* forced alignment with the transcript, against the true positions.", "",
             "## Accuracy by group (top1 / localization)", ""]
     groups = {}
-    for name in EXPERIMENTS:
+    for name in runs:
         path = WEIGHTS / name / "metrics.jsonl"
         if path.is_file():
             groups[name] = json.loads(path.read_text().splitlines()[-1])["val"]["groups"]
@@ -58,7 +59,7 @@ def main():
                                           for g in names]))
     out += ["", "## Local distinctness (cosine of positions: same occurrence / different token)", ""]
     rows = []
-    for name in EXPERIMENTS:
+    for name in runs:
         d = read(RESULTS / "diagnostics" / name / "diagnostics.json")
         if d:
             cells = [f"{number(s['same_token'])} / {number(s['different_token'])}"
